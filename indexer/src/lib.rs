@@ -237,7 +237,7 @@ pub struct Checkpoint {
     /// The tree's pending left nodes, one per level.
     pub frontier: [[u8; 32]; TREE_DEPTH],
     /// Leaves the newest root the pool saved covers, checked against this tree; zero before
-    /// the first. The pool knows no root over a count between this and `leaf_count`.
+    /// the first. The pool keeps the roots it saved, this one the newest.
     pub saved_leaf_count: u64,
 }
 
