@@ -1,3 +1,5 @@
 fadbff6f4803146320af4e49cffc85eaf5be533adac26fc72ef608f2f7ebb4fb  howl-checkout.mjs
 aa40f03c9192a54707bb6bdd0bd5c5bcf2343e37bf456a2228a2d86ad364fde7  gen-chain-fixture.mjs
 5c64f70004376824c275f7d40d4b930b9eae299a5babf68a7f4641113e58808e  ../vectors/chain.json
+f7e87f9ce4809c3ccc36e090d04adeb59f6b52b80261afa78cec059872c263b2  gen-lazy-anvil-fixture.mjs
+260c7d187a6f6e296c350a53219e7be7d870f5a09bad61a474407b4928853871  ../vectors/lazy-anvil.json

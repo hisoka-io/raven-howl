@@ -9,7 +9,9 @@
     clippy::panic
 )]
 
-use howl_indexer::{IndexerConfig, RawLog};
+use howl_indexer::{
+    IndexerConfig, RawLog, TOPIC_CHECKPOINT_SAVED, TOPIC_GENESIS_SEEDED, TOPIC_LEAF_INSERTED,
+};
 
 pub fn unhex(text: &str) -> Vec<u8> {
     let digits = text.strip_prefix("0x").unwrap_or(text);
@@ -156,6 +158,55 @@ impl Fixture {
         self.leaves.iter().flat_map(|leaf| leaf.prefix).collect()
     }
 
+    /// The same chain as a pool that saves roots lazily emits it: no `LeafInserted`, the
+    /// root over leaf 0 saved before the genesis leaf, then at the end of a block once at
+    /// least `every` leaves wait. The roots are the ones the fixture's pool logged, and the
+    /// leaves after the newest one wait unsaved.
+    pub fn lazy_logs(&self, every: u64) -> Vec<RawLog> {
+        let mut sorted = self.logs.clone();
+        sorted.sort_by_key(|log| (log.block_number, log.log_index));
+        let mut out = Vec::new();
+        let mut saved = 0u64;
+        let mut newest: Option<(u64, [u8; 32])> = None;
+        let mut blocks: Vec<u64> = sorted.iter().map(|log| log.block_number).collect();
+        blocks.dedup();
+        for block in blocks {
+            let mut log_index = 0;
+            let mut push = |out: &mut Vec<RawLog>, log: RawLog| {
+                out.push(RawLog { log_index, ..log });
+                log_index += 1;
+            };
+            for log in sorted.iter().filter(|log| log.block_number == block) {
+                let ours = log.address == self.pool;
+                if ours && log.topics.first() == Some(&TOPIC_LEAF_INSERTED) {
+                    let count = u64::from_be_bytes(log.topics[1][24..].try_into().expect("8")) + 1;
+                    newest = Some((count, log.data[32..64].try_into().expect("32")));
+                    continue;
+                }
+                if ours && log.topics.first() == Some(&TOPIC_GENESIS_SEEDED) {
+                    let (count, root) = newest.expect("leaf 0 was inserted first");
+                    push(&mut out, checkpoint_saved(log, root, count));
+                    saved = count;
+                }
+                push(&mut out, log.clone());
+            }
+            if let Some((count, root)) = newest {
+                if count >= saved + every.max(1) {
+                    let at = RawLog {
+                        block_number: block,
+                        log_index: 0,
+                        address: self.pool,
+                        topics: Vec::new(),
+                        data: Vec::new(),
+                    };
+                    push(&mut out, checkpoint_saved(&at, root, count));
+                    saved = count;
+                }
+            }
+        }
+        out
+    }
+
     pub fn config(&self, finality_depth: u64) -> IndexerConfig {
         IndexerConfig {
             chain_id: self.chain_id,
@@ -163,6 +214,19 @@ impl Fixture {
             deployment_block: self.first_block,
             finality_depth,
         }
+    }
+}
+
+/// `CheckpointSaved(root, count)` from `like`'s address and block.
+pub fn checkpoint_saved(like: &RawLog, root: [u8; 32], count: u64) -> RawLog {
+    let mut data = vec![0u8; 32];
+    data[24..].copy_from_slice(&count.to_be_bytes());
+    RawLog {
+        block_number: like.block_number,
+        log_index: like.log_index,
+        address: like.address,
+        topics: vec![TOPIC_CHECKPOINT_SAVED, root],
+        data,
     }
 }
 

@@ -1,16 +1,17 @@
 //! Replays a chain of pool logs and compares every leaf with what Howl's own code produces.
 //!
-//! The logs were ABI-encoded by ethers from the compiled pool; the expected tags, cells and
-//! roots come from Howl's key derivation, record encoder and tree. Nothing on the expected
-//! side was computed by this crate.
+//! The logs were ABI-encoded by ethers from the compiled pool of a release that saved a root
+//! per insertion (`LeafInserted`); the expected tags, cells and roots come from Howl's key
+//! derivation, record encoder and tree. Nothing on the expected side was computed by this
+//! crate.
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
 mod support;
 
 use howl_indexer::{
-    genesis_leaf, Batch, IndexError, Indexer, Leaf, RawLog, TOPIC_GENESIS_SEEDED,
-    TOPIC_LEAF_INSERTED, TOPIC_NEW_NOTE, TOPIC_NEW_PRIVATE_MEMO,
+    genesis_leaf, Batch, IndexError, Indexer, Leaf, RawLog, TOPIC_CHECKPOINT_SAVED,
+    TOPIC_GENESIS_SEEDED, TOPIC_LEAF_INSERTED, TOPIC_NEW_NOTE, TOPIC_NEW_PRIVATE_MEMO,
 };
 use sha3::{Digest, Keccak256};
 use support::{Fixture, Rng};
@@ -49,6 +50,10 @@ fn signature_hashes_are_the_keccak_of_the_abi_signatures() {
     assert_eq!(
         TOPIC_LEAF_INSERTED,
         keccak("LeafInserted(uint256,bytes32,bytes32)")
+    );
+    assert_eq!(
+        TOPIC_CHECKPOINT_SAVED,
+        keccak("CheckpointSaved(bytes32,uint256)")
     );
     assert_eq!(
         TOPIC_GENESIS_SEEDED,
@@ -109,6 +114,8 @@ fn the_chain_replays_to_the_table_howl_computes() {
     assert_eq!(batch.checkpoint.root, fixture.root);
     assert_eq!(batch.checkpoint.leaf_count, fixture.leaf_count);
     assert_eq!(batch.checkpoint.final_block, Some(fixture.head));
+    // Every leaf of this pool came with its root.
+    assert_eq!(batch.checkpoint.saved_leaf_count, fixture.leaf_count);
     assert_eq!(batch.held_back, 0);
 }
 
@@ -378,21 +385,32 @@ fn missing_reordered_or_altered_leaves_are_refused() {
         }
     ));
 
-    // The insertion is missing and its describing event is not.
+    // The insertion is missing and its describing event is not: the leaf reads as a lazily
+    // saved pool's would, and the next insertion's root covers it.
     let mut logs = fixture.logs.clone();
     logs.remove(find(&fixture, TOPIC_LEAF_INSERTED, 40));
+    let batch = Indexer::new(fixture.config(0))
+        .ingest(fixture.head, &logs, Some(fixture.leaf_count))
+        .expect("leaf 40 is checked by the root after leaf 41");
+    assert_eq!(batch.leaves, replay_once(&fixture).leaves);
+
+    // An insertion names another leaf than its describing event, with the root over it.
+    let mut logs = fixture.logs.clone();
+    let at = find(&fixture, TOPIC_LEAF_INSERTED, 40);
+    logs[at].data[31] ^= 1;
     assert!(matches!(
         refused(&fixture, &logs),
         IndexError::PairMismatch {
-            reason: "no insertion precedes it",
+            event: "LeafInserted",
+            reason: "another commitment",
             ..
         }
     ));
 
-    // A leaf differs from the one the pool hashed into its root.
+    // A root differs from the one the leaves hash to.
     let mut logs = fixture.logs.clone();
     let at = find(&fixture, TOPIC_LEAF_INSERTED, 40);
-    logs[at].data[31] ^= 1;
+    logs[at].data[63] ^= 1;
     assert!(matches!(
         refused(&fixture, &logs),
         IndexError::RootMismatch { leaf_index: 40, .. }
@@ -423,10 +441,7 @@ fn missing_reordered_or_altered_leaves_are_refused() {
     logs[b].data = data;
     assert!(matches!(
         refused(&fixture, &logs),
-        IndexError::PairMismatch {
-            reason: "another leaf index",
-            ..
-        }
+        IndexError::LeafOutOfOrder { .. }
     ));
 }
 
@@ -478,7 +493,7 @@ fn logs_of_another_deployment_are_ignored_and_would_not_pass_as_the_pools() {
     }
     assert!(matches!(
         refused(&fixture, &logs),
-        IndexError::RootMismatch { .. }
+        IndexError::RootMismatch { .. } | IndexError::PairMismatch { .. }
     ));
 }
 
@@ -497,7 +512,8 @@ fn the_genesis_leaf_binds_the_configured_chain() {
 
     // A pool seeded with another genesis leaf under this chain id. The insertion and the
     // seeding event agree with each other and with the root, so only the leaf's value
-    // tells. Then each of the two naming a leaf the other does not.
+    // tells. Then each of the two naming a leaf the other does not: a seeding event of
+    // another leaf is the genesis check's, an insertion of another leaf the pairing's.
     let foreign = genesis_leaf(fixture.chain_id + 1);
     assert_ne!(foreign, fixture.leaves[0].commitment);
     let inserted = find(&fixture, TOPIC_LEAF_INSERTED, 0);
@@ -510,15 +526,26 @@ fn the_genesis_leaf_binds_the_configured_chain() {
         if in_seeding {
             logs[seeded].data = foreign.to_vec();
         }
+        let refusal = refused(&fixture, &logs);
         assert!(
-            matches!(
-                refused(&fixture, &logs),
-                IndexError::GenesisMismatch {
-                    reason: "another genesis leaf",
-                    ..
-                }
-            ),
-            "insertion altered: {in_insertion}, seeding altered: {in_seeding}"
+            if in_seeding {
+                matches!(
+                    refusal,
+                    IndexError::GenesisMismatch {
+                        reason: "another genesis leaf",
+                        ..
+                    }
+                )
+            } else {
+                matches!(
+                    refusal,
+                    IndexError::PairMismatch {
+                        reason: "another commitment",
+                        ..
+                    }
+                )
+            },
+            "insertion altered: {in_insertion}, seeding altered: {in_seeding}: {refusal:?}"
         );
     }
 

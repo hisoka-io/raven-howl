@@ -1,22 +1,26 @@
 //! Turns Howl pool logs into the ordered leaf stream a discovery server stores.
 //!
-//! Every tree insertion on chain is three pool logs, in this order: `RootSaved` and
-//! `LeafInserted` from the tree library, then the event that says what the leaf is -
-//! `GenesisSeeded` for leaf 0, `NewNote` or `NewPrivateMemo` for every note. `LeafInserted`
-//! carries the position, the leaf and the new root, so `RootSaved` adds nothing here and any
-//! log of a topic this crate does not decode is skipped. [`Indexer::ingest`] pairs
-//! `LeafInserted` with the describing event in `(block, logIndex)` order and yields one
-//! [`Leaf`] per position: the 256-byte discovery cell, the discovery tag, and the tree leaf.
+//! A leaf is the event that says what it is: `GenesisSeeded` for leaf 0, `NewNote` or
+//! `NewPrivateMemo` for every note, each naming its position. Roots come separately. A pool
+//! that saves roots lazily emits `CheckpointSaved(root, leafCount)`, the root over its first
+//! `leafCount` leaves, after the notes it covers; at initialisation it precedes the genesis
+//! leaf. An older pool emits `LeafInserted(leafIndex, leaf, root)` before each describing
+//! event, which reads here as the root over the first `leafIndex + 1` leaves plus that leaf.
+//! [`Indexer::ingest`] reads the logs in `(block, logIndex)` order, appends leaves only at
+//! the next position, and checks every saved root against its own tree once that many
+//! leaves are in. Any log of a topic this crate does not decode is skipped.
 //!
-//! The pairing is what makes the stream complete. A leaf whose describing event this build
-//! cannot read stops the indexer, and so does a root that differs from the one recomputed
-//! here, so the table is never a silent subset of the tree. The note ciphertext is
-//! `bytes32[7]` in the ABI: another word count changes the event signature, which leaves a
-//! `LeafInserted` unpaired, and a recognised signature of another length is refused outright.
+//! The roots are what make the stream complete. A root that differs from the one recomputed
+//! here stops the indexer, and so does one that covers leaves the batch never gives, so the
+//! table is never a silent subset of the tree. Leaves past the newest saved root are yielded
+//! unchecked; [`Checkpoint::saved_leaf_count`] says how far the check reaches. The note
+//! ciphertext is `bytes32[7]` in the ABI: another word count changes the event signature,
+//! which leaves a gap the next leaf or root refuses, and a recognised signature of another
+//! length is refused outright.
 //!
 //! Only blocks at least [`IndexerConfig::finality_depth`] below the head are read. A batch
 //! is applied whole or not at all, and the same logs yield the same leaves however they are
-//! split across calls.
+//! split across calls at block boundaries.
 //!
 //! A public memo inserts no leaf, so it passes through untouched; claiming one arrives as an
 //! ordinary `NewNote`.
@@ -27,8 +31,8 @@ mod event;
 mod tree;
 
 pub use event::{
-    decode, PoolEvent, RawLog, CIPHERTEXT_WORDS, TOPIC_GENESIS_SEEDED, TOPIC_LEAF_INSERTED,
-    TOPIC_NEW_NOTE, TOPIC_NEW_PRIVATE_MEMO,
+    decode, PoolEvent, RawLog, CIPHERTEXT_WORDS, TOPIC_CHECKPOINT_SAVED, TOPIC_GENESIS_SEEDED,
+    TOPIC_LEAF_INSERTED, TOPIC_NEW_NOTE, TOPIC_NEW_PRIVATE_MEMO,
 };
 pub use tree::{genesis_leaf, TREE_DEPTH};
 
@@ -91,6 +95,35 @@ pub enum IndexError {
         /// Index of the log in its block.
         log_index: u64,
     },
+    /// A saved root covers fewer leaves than were inserted before it: the logs are not this
+    /// pool's in order.
+    #[error(
+        "log {block}:{log_index}: root saved over {leaf_count} leaves after {indexed} were inserted"
+    )]
+    CheckpointBehind {
+        /// Block of the log.
+        block: u64,
+        /// Index of the log in its block.
+        log_index: u64,
+        /// Leaves the root covers.
+        leaf_count: u64,
+        /// Leaves indexed when it arrived.
+        indexed: u64,
+    },
+    /// A saved root covers more leaves than the batch gives: note logs are missing.
+    #[error(
+        "log {block}:{log_index}: root saved over {leaf_count} leaves, the batch ends at {indexed}"
+    )]
+    CheckpointAhead {
+        /// Block of the log.
+        block: u64,
+        /// Index of the log in its block.
+        log_index: u64,
+        /// Leaves the root covers.
+        leaf_count: u64,
+        /// Leaves at the end of the batch.
+        indexed: u64,
+    },
     /// A leaf arrived out of sequence: logs are missing or from another fork.
     #[error("log {block}:{log_index}: leaf {found} inserted where leaf {expected} is next")]
     LeafOutOfOrder {
@@ -103,7 +136,7 @@ pub enum IndexError {
         /// Position this indexer expects.
         expected: u64,
     },
-    /// The root in the log differs from the one this indexer computes over its leaves.
+    /// A saved root differs from the one this indexer computes over as many leaves.
     #[error(
         "log {block}:{log_index}: root after leaf {leaf_index} differs from the recomputed root"
     )]
@@ -112,7 +145,7 @@ pub enum IndexError {
         block: u64,
         /// Index of the log in its block.
         log_index: u64,
-        /// Position of the leaf.
+        /// Position of the last leaf the root covers.
         leaf_index: u64,
     },
     /// A leaf was inserted and no event this build can read says what it is.
@@ -125,7 +158,7 @@ pub enum IndexError {
         /// Position of the leaf.
         leaf_index: u64,
     },
-    /// A describing event without the insertion it should follow, or disagreeing with it.
+    /// A describing event that disagrees with the `LeafInserted` before it.
     #[error("log {block}:{log_index}: {event} does not match the insertion before it ({reason})")]
     PairMismatch {
         /// Block of the log.
@@ -203,6 +236,9 @@ pub struct Checkpoint {
     pub root: [u8; 32],
     /// The tree's pending left nodes, one per level.
     pub frontier: [[u8; 32]; TREE_DEPTH],
+    /// Leaves the newest root the pool saved covers, checked against this tree; zero before
+    /// the first. The pool knows no root over a count between this and `leaf_count`.
+    pub saved_leaf_count: u64,
 }
 
 /// What one [`Indexer::ingest`] call produced.
@@ -222,6 +258,7 @@ pub struct Indexer {
     config: IndexerConfig,
     tree: Frontier,
     final_block: Option<u64>,
+    saved_leaf_count: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -230,10 +267,13 @@ struct At {
     log_index: u64,
 }
 
-struct Inserted {
+/// A saved root whose leaves are not all in yet.
+struct Pending {
     at: At,
-    leaf_index: u64,
-    leaf: [u8; 32],
+    leaf_count: u64,
+    root: [u8; 32],
+    /// The leaf a `LeafInserted` names, checked against the one its describing event gives.
+    leaf: Option<[u8; 32]>,
 }
 
 impl Indexer {
@@ -244,14 +284,19 @@ impl Indexer {
             config,
             tree: Frontier::empty(),
             final_block: None,
+            saved_leaf_count: 0,
         }
     }
 
     /// Continue from a checkpoint an earlier indexer returned.
     ///
     /// # Errors
-    /// [`IndexError::BadCheckpoint`] when the frontier does not reproduce the root.
+    /// [`IndexError::BadCheckpoint`] when the frontier does not reproduce the root, or the
+    /// saved count exceeds the leaf count.
     pub fn resume(config: IndexerConfig, checkpoint: &Checkpoint) -> Result<Self, IndexError> {
+        if checkpoint.saved_leaf_count > checkpoint.leaf_count {
+            return Err(IndexError::BadCheckpoint);
+        }
         let tree = Frontier::restore(
             &checkpoint.frontier,
             checkpoint.leaf_count,
@@ -262,6 +307,7 @@ impl Indexer {
             config,
             tree,
             final_block: checkpoint.final_block,
+            saved_leaf_count: checkpoint.saved_leaf_count,
         })
     }
 
@@ -273,6 +319,7 @@ impl Indexer {
             final_block: self.final_block,
             root: self.tree.root(),
             frontier: self.tree.side(),
+            saved_leaf_count: self.saved_leaf_count,
         }
     }
 
@@ -326,8 +373,9 @@ impl Indexer {
         selected.sort_by_key(|log| (log.block_number, log.log_index));
 
         let mut tree = self.tree.clone();
+        let mut saved = self.saved_leaf_count;
         let mut leaves = Vec::new();
-        let mut pending: Option<Inserted> = None;
+        let mut pending: Vec<Pending> = Vec::new();
         let mut previous: Option<&RawLog> = None;
         for log in selected {
             if let Some(seen) = previous {
@@ -347,35 +395,64 @@ impl Indexer {
                 log_index: log.log_index,
             };
             match decode(log)? {
-                None => {}
+                None => continue,
                 Some(PoolEvent::LeafInserted {
                     leaf_index,
                     leaf,
                     new_root,
                 }) => {
-                    if let Some(orphan) = pending.take() {
-                        return Err(unpaired(&orphan));
+                    if let Some(orphan) = pending.iter().find(|p| p.leaf.is_some()) {
+                        return Err(unpaired(orphan));
                     }
-                    insert(&mut tree, at, leaf_index, &leaf, &new_root)?;
-                    pending = Some(Inserted {
+                    if leaf_index != tree.leaves() {
+                        return Err(IndexError::LeafOutOfOrder {
+                            block: at.block,
+                            log_index: at.log_index,
+                            found: leaf_index,
+                            expected: tree.leaves(),
+                        });
+                    }
+                    pending.push(Pending {
                         at,
-                        leaf_index,
-                        leaf,
+                        leaf_count: leaf_index.saturating_add(1),
+                        root: new_root,
+                        leaf: Some(leaf),
+                    });
+                }
+                Some(PoolEvent::CheckpointSaved { root, leaf_count }) => {
+                    pending.push(Pending {
+                        at,
+                        leaf_count,
+                        root,
+                        leaf: None,
                     });
                 }
                 Some(event) => {
-                    let inserted = pending.take().ok_or(IndexError::PairMismatch {
-                        block: at.block,
-                        log_index: at.log_index,
-                        event: event.name(),
-                        reason: "no insertion precedes it",
-                    })?;
-                    leaves.push(self.describe(at, &inserted, &event)?);
+                    let leaf = self.describe(at, tree.leaves(), &event)?;
+                    let scalar =
+                        canonical(&leaf.commitment).ok_or(IndexError::NonCanonicalField {
+                            block: at.block,
+                            log_index: at.log_index,
+                            event: event.name(),
+                            field: "commitment",
+                        })?;
+                    tree.insert(scalar).ok_or(IndexError::TreeFull)?;
+                    leaves.push(leaf);
                 }
             }
+            let last = leaves.last().map(|leaf| (leaf.leaf_index, leaf.commitment));
+            settle(&tree, &mut pending, &mut saved, last)?;
         }
-        if let Some(orphan) = pending {
-            return Err(unpaired(&orphan));
+        if let Some(first) = pending.first() {
+            return Err(match first.leaf {
+                Some(_) => unpaired(first),
+                None => IndexError::CheckpointAhead {
+                    block: first.at.block,
+                    log_index: first.at.log_index,
+                    leaf_count: first.leaf_count,
+                    indexed: tree.leaves(),
+                },
+            });
         }
         if let Some(chain) = chain_leaf_count {
             if chain != tree.leaves() {
@@ -388,6 +465,7 @@ impl Indexer {
 
         self.tree = tree;
         self.final_block = Some(final_block);
+        self.saved_leaf_count = saved;
         Ok(Batch {
             leaves,
             checkpoint: self.checkpoint(),
@@ -395,20 +473,20 @@ impl Indexer {
         })
     }
 
-    fn describe(&self, at: At, inserted: &Inserted, event: &PoolEvent) -> Result<Leaf, IndexError> {
+    /// The leaf `event` describes, which must be the next one, `expected`.
+    fn describe(&self, at: At, expected: u64, event: &PoolEvent) -> Result<Leaf, IndexError> {
         let name = event.name();
-        let mismatch = |reason| IndexError::PairMismatch {
-            block: at.block,
-            log_index: at.log_index,
-            event: name,
-            reason,
-        };
         let genesis = |reason| IndexError::GenesisMismatch {
             block: at.block,
             log_index: at.log_index,
             reason,
         };
-        let leaf_index = u32::try_from(inserted.leaf_index).map_err(|_| IndexError::TreeFull)?;
+        let out_of_order = |found| IndexError::LeafOutOfOrder {
+            block: at.block,
+            log_index: at.log_index,
+            found,
+            expected,
+        };
         let scalar = |bytes: &[u8; 32], field| {
             canonical(bytes).ok_or(IndexError::NonCanonicalField {
                 block: at.block,
@@ -420,22 +498,29 @@ impl Indexer {
 
         let (described_index, commitment, tag, tag_field, kind, ephemeral, cek_wrap, ciphertext) =
             match event {
-                PoolEvent::LeafInserted { .. } => return Err(unpaired(inserted)),
+                PoolEvent::LeafInserted { .. } | PoolEvent::CheckpointSaved { .. } => {
+                    return Err(IndexError::PairMismatch {
+                        block: at.block,
+                        log_index: at.log_index,
+                        event: name,
+                        reason: "it describes no leaf",
+                    })
+                }
                 PoolEvent::GenesisSeeded {
                     chain_id,
                     genesis_leaf: leaf,
                 } => {
-                    if inserted.leaf_index != 0 {
+                    if expected != 0 {
                         return Err(genesis("it is not leaf 0"));
                     }
                     if *chain_id != self.config.chain_id {
                         return Err(genesis("another chain id"));
                     }
-                    if *leaf != inserted.leaf || *leaf != genesis_leaf(self.config.chain_id) {
+                    if *leaf != genesis_leaf(self.config.chain_id) {
                         return Err(genesis("another genesis leaf"));
                     }
                     return Ok(Leaf {
-                        leaf_index,
+                        leaf_index: 0,
                         commitment: *leaf,
                         tag: None,
                         cell: [0u8; CELL_BYTES],
@@ -474,22 +559,23 @@ impl Indexer {
                     packed_ciphertext,
                 ),
             };
-        if inserted.leaf_index == 0 {
+        if expected == 0 {
             return Err(genesis("leaf 0 is a note"));
         }
-        if described_index != inserted.leaf_index {
-            return Err(mismatch("another leaf index"));
+        if described_index != expected {
+            return Err(out_of_order(described_index));
         }
-        if *commitment != inserted.leaf {
-            return Err(mismatch("another commitment"));
-        }
+        let leaf_index = u32::try_from(expected).map_err(|_| IndexError::TreeFull)?;
         scalar(tag, tag_field)?;
 
         let mut ciphertext_kept = [Fr::from(0u64); CIPHERTEXT_KEPT_INDICES.len()];
         for (slot, index) in ciphertext_kept.iter_mut().zip(CIPHERTEXT_KEPT_INDICES) {
-            let word = ciphertext
-                .get(index)
-                .ok_or_else(|| mismatch("ciphertext width"))?;
+            let word = ciphertext.get(index).ok_or(IndexError::PairMismatch {
+                block: at.block,
+                log_index: at.log_index,
+                event: name,
+                reason: "ciphertext width",
+            })?;
             *slot = scalar(word, "packedCiphertext")?;
         }
         let mut commitment_prefix = [0u8; COMMITMENT_PREFIX_BYTES];
@@ -513,42 +599,57 @@ impl Indexer {
     }
 }
 
-fn unpaired(orphan: &Inserted) -> IndexError {
+fn unpaired(orphan: &Pending) -> IndexError {
     IndexError::UnpairedLeaf {
         block: orphan.at.block,
         log_index: orphan.at.log_index,
-        leaf_index: orphan.leaf_index,
+        leaf_index: orphan.leaf_count.saturating_sub(1),
     }
 }
 
-fn insert(
-    tree: &mut Frontier,
-    at: At,
-    leaf_index: u64,
-    leaf: &[u8; 32],
-    new_root: &[u8; 32],
+/// Check every pending root `tree` now covers. `last` is the newest leaf this batch added.
+fn settle(
+    tree: &Frontier,
+    pending: &mut Vec<Pending>,
+    saved: &mut u64,
+    last: Option<(u32, [u8; 32])>,
 ) -> Result<(), IndexError> {
-    if leaf_index != tree.leaves() {
-        return Err(IndexError::LeafOutOfOrder {
-            block: at.block,
-            log_index: at.log_index,
-            found: leaf_index,
-            expected: tree.leaves(),
-        });
+    let indexed = tree.leaves();
+    let mut kept = Vec::with_capacity(pending.len());
+    for p in pending.drain(..) {
+        if p.leaf_count > indexed {
+            kept.push(p);
+            continue;
+        }
+        if p.leaf_count < indexed {
+            return Err(IndexError::CheckpointBehind {
+                block: p.at.block,
+                log_index: p.at.log_index,
+                leaf_count: p.leaf_count,
+                indexed,
+            });
+        }
+        if let Some(leaf) = p.leaf {
+            if last.is_none_or(|(index, commitment)| {
+                u64::from(index) + 1 != indexed || commitment != leaf
+            }) {
+                return Err(IndexError::PairMismatch {
+                    block: p.at.block,
+                    log_index: p.at.log_index,
+                    event: "LeafInserted",
+                    reason: "another commitment",
+                });
+            }
+        }
+        if p.root != tree.root() {
+            return Err(IndexError::RootMismatch {
+                block: p.at.block,
+                log_index: p.at.log_index,
+                leaf_index: p.leaf_count.saturating_sub(1),
+            });
+        }
+        *saved = p.leaf_count;
     }
-    let scalar = canonical(leaf).ok_or(IndexError::NonCanonicalField {
-        block: at.block,
-        log_index: at.log_index,
-        event: "LeafInserted",
-        field: "leaf",
-    })?;
-    let root = tree.insert(scalar).ok_or(IndexError::TreeFull)?;
-    if root != *new_root {
-        return Err(IndexError::RootMismatch {
-            block: at.block,
-            log_index: at.log_index,
-            leaf_index,
-        });
-    }
+    *pending = kept;
     Ok(())
 }

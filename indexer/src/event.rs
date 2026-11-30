@@ -1,4 +1,4 @@
-//! The four pool events that describe a tree insertion, decoded from raw logs.
+//! The pool events that describe the tree: its leaves and the roots the pool saved over them.
 
 use crate::IndexError;
 
@@ -6,6 +6,12 @@ use crate::IndexError;
 pub const TOPIC_LEAF_INSERTED: [u8; 32] = [
     0x2d, 0x3c, 0x13, 0xae, 0x44, 0x99, 0x47, 0xe0, 0x40, 0x70, 0xbf, 0x2a, 0xc8, 0x93, 0x27, 0xdc,
     0x1f, 0xc5, 0x6f, 0x31, 0x04, 0x21, 0x72, 0xf3, 0xc9, 0xfd, 0xce, 0xb8, 0xf5, 0x1c, 0x90, 0xe6,
+];
+
+/// `keccak256("CheckpointSaved(bytes32,uint256)")`.
+pub const TOPIC_CHECKPOINT_SAVED: [u8; 32] = [
+    0x77, 0x7f, 0xd4, 0x05, 0xc8, 0x16, 0xe7, 0x3a, 0xb0, 0x56, 0xdb, 0x99, 0x27, 0x58, 0x0e, 0xc9,
+    0x1c, 0x5d, 0xcf, 0x3f, 0x8b, 0x18, 0xff, 0x4b, 0x12, 0xaf, 0x25, 0xaf, 0x19, 0xed, 0xe6, 0x31,
 ];
 
 /// `keccak256("NewNote(uint256,bytes32,uint256,bytes32[7])")`.
@@ -46,11 +52,11 @@ pub struct RawLog {
     pub data: Vec<u8>,
 }
 
-/// A pool event that takes part in a tree insertion.
+/// A pool event that inserts a leaf or saves a root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PoolEvent {
-    /// The tree accepted a leaf. Emitted by every insertion, immediately before the event
-    /// that says what the leaf is.
+    /// A pool that saves a root per insertion: emitted immediately before the event that says
+    /// what the leaf is.
     LeafInserted {
         /// Position the tree assigned.
         leaf_index: u64,
@@ -58,6 +64,14 @@ pub enum PoolEvent {
         leaf: [u8; 32],
         /// Tree root after the insertion.
         new_root: [u8; 32],
+    },
+    /// A pool that saves roots lazily: the root over its first `leaf_count` leaves. At
+    /// initialisation it precedes the genesis leaf it covers.
+    CheckpointSaved {
+        /// The saved root.
+        root: [u8; 32],
+        /// Leaves the root covers.
+        leaf_count: u64,
     },
     /// Leaf 0, seeded when the pool was initialised.
     GenesisSeeded {
@@ -100,6 +114,7 @@ impl PoolEvent {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::LeafInserted { .. } => "LeafInserted",
+            Self::CheckpointSaved { .. } => "CheckpointSaved",
             Self::GenesisSeeded { .. } => "GenesisSeeded",
             Self::NewNote { .. } => "NewNote",
             Self::NewPrivateMemo { .. } => "NewPrivateMemo",
@@ -205,6 +220,14 @@ pub fn decode(log: &RawLog) -> Result<Option<PoolEvent>, IndexError> {
                 leaf_index: s.uint64(s.topic(1), "leafIndex")?,
                 leaf: s.word(0),
                 new_root: s.word(1),
+            }
+        }
+        TOPIC_CHECKPOINT_SAVED => {
+            let s = shape("CheckpointSaved");
+            s.check(2, 1)?;
+            PoolEvent::CheckpointSaved {
+                root: s.topic(1),
+                leaf_count: s.uint64(s.word(0), "leafCount")?,
             }
         }
         TOPIC_GENESIS_SEEDED => {

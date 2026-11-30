@@ -8,10 +8,11 @@ includes it as a git submodule at `adapters/howl`.
   Aztec's `poseidon2Hash`. It is not Poseidon-BN254.
 - `howl-record` (`record/`): the `howl-note-v1` discovery record, 246 payload bytes inside a
   256-byte PIR cell, with a zero-padded tail that decoders refuse when non-zero.
-- `howl-indexer` (`indexer/`): turns the pool's logs into the ordered leaf stream. Every tree
-  insertion is paired with the event that describes it and checked against the root the pool
-  reports, so the stream is the tree, leaf for leaf. It reads blocks a configured depth below
-  the head.
+- `howl-indexer` (`indexer/`): turns the pool's logs into the ordered leaf stream. Leaves come
+  from the events that describe them, in order, and every root the pool saves
+  (`CheckpointSaved`, or `LeafInserted` on a pool that saves one per insertion) is checked
+  against the tree at its count, so the stream is the tree, leaf for leaf. It reads blocks a
+  configured depth below the head.
 - `howl-prefix-feed` (`prefix-feed/`): the public tag index, six bytes per leaf in tree order,
   cut into resumable segments, with the wallet-side index that finds a wallet's positions
   from the tags it derives. A full segment is the same bytes and cursors on every read.
@@ -53,8 +54,8 @@ with Node. The generators refuse a missing or different version of the package.
 
 ## Chain fixture
 
-`indexer/tests/vectors/chain.json` is a chain of pool logs with the answers Howl's own code
-gives for it: logs ABI-encoded from the compiled pool, tags from Howl's key derivation, cells
+`indexer/tests/vectors/chain.json` is a chain of pool logs from a pool that saves a root per
+insertion, with the answers Howl's own code gives for it: logs ABI-encoded from the compiled pool, tags from Howl's key derivation, cells
 from its record encoder, roots from its tree. The indexer and feed tests here, and the store's in Raven, all replay it.
 Each leaf also carries `prefix`, the row the public tag index holds for it (`prefix_rule`
 states the derivation), so an implementation in another language can check its index against
