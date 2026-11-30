@@ -12,8 +12,9 @@
 //!
 //! The roots are what make the stream complete. A root that differs from the one recomputed
 //! here stops the indexer, and so does one that covers leaves the batch never gives, so the
-//! table is never a silent subset of the tree. Leaves past the newest saved root are yielded
-//! unchecked; [`Checkpoint::saved_leaf_count`] says how far the check reaches. The note
+//! table is the tree, leaf for leaf. Every leaf up to [`Checkpoint::saved_leaf_count`] is
+//! checked against a saved root, and the leaves past it are checked when the pool saves its
+//! next root. The note
 //! ciphertext is `bytes32[7]` in the ABI: another word count changes the event signature,
 //! which leaves a gap the next leaf or root refuses, and a recognised signature of another
 //! length is refused outright.
