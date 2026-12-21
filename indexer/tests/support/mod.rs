@@ -9,9 +9,7 @@
     clippy::panic
 )]
 
-use howl_indexer::{
-    IndexerConfig, RawLog, TOPIC_CHECKPOINT_SAVED, TOPIC_GENESIS_SEEDED, TOPIC_LEAF_INSERTED,
-};
+use howl_indexer::{IndexerConfig, RawLog, TOPIC_CHECKPOINT_SAVED};
 
 pub fn unhex(text: &str) -> Vec<u8> {
     let digits = text.strip_prefix("0x").unwrap_or(text);
@@ -23,6 +21,64 @@ pub fn unhex(text: &str) -> Vec<u8> {
 
 pub fn word(text: &str) -> [u8; 32] {
     unhex(text).try_into().expect("32 bytes")
+}
+
+pub fn address(text: &str) -> [u8; 20] {
+    unhex(text).try_into().expect("20 bytes")
+}
+
+/// A chain some of Howl's own code wrote: its logs, the pool and the final block, with the rest of
+/// the document for what else it states.
+pub struct Run {
+    pub config: IndexerConfig,
+    pub head: u64,
+    pub logs: Vec<RawLog>,
+    pub doc: serde_json::Value,
+}
+
+impl Run {
+    /// The recorded history of the wallet's own tests.
+    pub fn recorded() -> Self {
+        Self::parse(include_str!("../vectors/recorded-history.json"))
+    }
+
+    /// A full run of the contracts on anvil: every note event, a settlement module and a keystore
+    /// failover.
+    pub fn live() -> Self {
+        Self::parse(include_str!("../vectors/live-run.json"))
+    }
+
+    fn parse(text: &str) -> Self {
+        let doc: serde_json::Value = serde_json::from_str(text).expect("vector parses");
+        let logs = doc["logs"]
+            .as_array()
+            .expect("logs")
+            .iter()
+            .map(|log| RawLog {
+                block_number: log["block_number"].as_u64().expect("block"),
+                log_index: log["log_index"].as_u64().expect("index"),
+                address: address(log["address"].as_str().expect("address")),
+                topics: log["topics"]
+                    .as_array()
+                    .expect("topics")
+                    .iter()
+                    .map(|t| word(t.as_str().expect("topic")))
+                    .collect(),
+                data: unhex(log["data"].as_str().expect("data")),
+            })
+            .collect();
+        Self {
+            config: IndexerConfig {
+                chain_id: doc["chain_id"].as_u64().expect("chain"),
+                pool: address(doc["pool"].as_str().expect("pool")),
+                deployment_block: doc["deployment_block"].as_u64().expect("deployment"),
+                finality_depth: 0,
+            },
+            head: doc["head"].as_u64().expect("head"),
+            logs,
+            doc,
+        }
+    }
 }
 
 pub struct ExpectedLeaf {
@@ -158,49 +214,38 @@ impl Fixture {
         self.leaves.iter().flat_map(|leaf| leaf.prefix).collect()
     }
 
-    /// The same chain as a pool that saves roots lazily emits it: no `LeafInserted`, the
-    /// root over leaf 0 saved before the genesis leaf, then at the end of a block once at
-    /// least `every` leaves wait. The roots are the ones the fixture's pool logged, and the
-    /// leaves after the newest one wait unsaved.
+    /// The same chain with roots saved as rarely as the live pool saves them: over leaf 0 before
+    /// the genesis leaf, then at the end of a block once at least `every` leaves wait. The
+    /// leaves after the newest root wait unsaved.
     pub fn lazy_logs(&self, every: u64) -> Vec<RawLog> {
         let mut sorted = self.logs.clone();
         sorted.sort_by_key(|log| (log.block_number, log.log_index));
-        let mut out = Vec::new();
+        let mut out: Vec<RawLog> = Vec::new();
         let mut saved = 0u64;
-        let mut newest: Option<(u64, [u8; 32])> = None;
-        let mut blocks: Vec<u64> = sorted.iter().map(|log| log.block_number).collect();
-        blocks.dedup();
-        for block in blocks {
-            let mut log_index = 0;
-            let mut push = |out: &mut Vec<RawLog>, log: RawLog| {
-                out.push(RawLog { log_index, ..log });
-                log_index += 1;
-            };
-            for log in sorted.iter().filter(|log| log.block_number == block) {
-                let ours = log.address == self.pool;
-                if ours && log.topics.first() == Some(&TOPIC_LEAF_INSERTED) {
-                    let count = u64::from_be_bytes(log.topics[1][24..].try_into().expect("8")) + 1;
-                    newest = Some((count, log.data[32..64].try_into().expect("32")));
-                    continue;
-                }
-                if ours && log.topics.first() == Some(&TOPIC_GENESIS_SEEDED) {
-                    let (count, root) = newest.expect("leaf 0 was inserted first");
-                    push(&mut out, checkpoint_saved(log, root, count));
-                    saved = count;
-                }
-                push(&mut out, log.clone());
+        let mut held: Option<RawLog> = None;
+        for (at, log) in sorted.iter().enumerate() {
+            let root =
+                log.address == self.pool && log.topics.first() == Some(&TOPIC_CHECKPOINT_SAVED);
+            if root && saved == 0 {
+                saved = 1;
+                out.push(log.clone());
+            } else if root {
+                held = Some(log.clone());
+            } else {
+                out.push(log.clone());
             }
-            if let Some((count, root)) = newest {
-                if count >= saved + every.max(1) {
-                    let at = RawLog {
-                        block_number: block,
-                        log_index: 0,
-                        address: self.pool,
-                        topics: Vec::new(),
-                        data: Vec::new(),
-                    };
-                    push(&mut out, checkpoint_saved(&at, root, count));
-                    saved = count;
+            let block_ends = sorted
+                .get(at + 1)
+                .is_none_or(|next| next.block_number != log.block_number);
+            if block_ends {
+                if let Some(newest) = held.take_if(|root| saved_count(root) >= saved + every.max(1))
+                {
+                    saved = saved_count(&newest);
+                    out.push(RawLog {
+                        block_number: log.block_number,
+                        log_index: log.log_index + 1,
+                        ..newest
+                    });
                 }
             }
         }
@@ -215,6 +260,11 @@ impl Fixture {
             finality_depth,
         }
     }
+}
+
+/// Leaves the root in `log`, a `CheckpointSaved`, covers.
+pub fn saved_count(log: &RawLog) -> u64 {
+    u64::from_be_bytes(log.data[24..32].try_into().expect("8"))
 }
 
 /// `CheckpointSaved(root, count)` from `like`'s address and block.

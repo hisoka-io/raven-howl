@@ -1,9 +1,9 @@
-//! A pool that saves roots lazily: leaves from the note and genesis events alone, roots from
-//! `CheckpointSaved`, each checked once as many leaves are in.
+//! Roots the pool saves over its leaves (`CheckpointSaved`), each checked once as many leaves are
+//! in.
 //!
-//! Two sources, neither computed by this crate: a real run of a lazily rooted pool on anvil
-//! (`vectors/lazy-anvil.json`, with the pool's own reads at the final block), and the fixture
-//! chain re-emitted in the lazy shape with the roots its pool logged.
+//! Two sources, neither computed by this crate: a full run of Howl's own contracts on anvil
+//! (`vectors/live-run.json`, with the pool's own reads at the final block), and the fixture chain
+//! with most of its roots left out.
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -12,9 +12,9 @@ mod support;
 use howl_indexer::{
     IndexError, Indexer, IndexerConfig, RawLog, TOPIC_CHECKPOINT_SAVED, TOPIC_GENESIS_SEEDED,
 };
-use support::{unhex, word, Fixture, Rng};
+use support::{saved_count as count_of, word, Fixture, Rng, Run};
 
-/// The anvil run: its logs, the pool, and what the pool reported at the final block.
+/// The anvil run, and what the pool reported at the final block.
 struct Anvil {
     config: IndexerConfig,
     head: u64,
@@ -25,43 +25,15 @@ struct Anvil {
 }
 
 fn anvil() -> Anvil {
-    let doc: serde_json::Value =
-        serde_json::from_str(include_str!("vectors/lazy-anvil.json")).expect("vector parses");
-    let logs = doc["logs"]
-        .as_array()
-        .expect("logs")
-        .iter()
-        .map(|log| RawLog {
-            block_number: log["block_number"].as_u64().expect("block"),
-            log_index: log["log_index"].as_u64().expect("index"),
-            address: unhex(log["address"].as_str().expect("address"))
-                .try_into()
-                .expect("20 bytes"),
-            topics: log["topics"]
-                .as_array()
-                .expect("topics")
-                .iter()
-                .map(|t| word(t.as_str().expect("topic")))
-                .collect(),
-            data: unhex(log["data"].as_str().expect("data")),
-        })
-        .collect();
+    let run = Run::live();
+    let saved = &run.doc["latest_checkpoint"];
     Anvil {
-        config: IndexerConfig {
-            chain_id: doc["chain_id"].as_u64().expect("chain"),
-            pool: unhex(doc["pool"].as_str().expect("pool"))
-                .try_into()
-                .expect("20 bytes"),
-            deployment_block: doc["deployment_block"].as_u64().expect("deployment"),
-            finality_depth: 0,
-        },
-        head: doc["head"].as_u64().expect("head"),
-        next_leaf_index: doc["next_leaf_index"].as_u64().expect("next"),
-        saved_root: word(doc["latest_checkpoint"]["root"].as_str().expect("root")),
-        saved_leaf_count: doc["latest_checkpoint"]["leaf_count"]
-            .as_u64()
-            .expect("count"),
-        logs,
+        config: run.config,
+        head: run.head,
+        next_leaf_index: run.doc["next_leaf_index"].as_u64().expect("next"),
+        saved_root: word(saved["root"].as_str().expect("root")),
+        saved_leaf_count: saved["leaf_count"].as_u64().expect("count"),
+        logs: run.logs,
     }
 }
 
@@ -77,7 +49,7 @@ fn pool_roots(run: &Anvil) -> Vec<usize> {
 }
 
 #[test]
-fn a_real_lazily_rooted_pool_indexes_to_the_count_and_saved_root_it_reports() {
+fn a_full_run_indexes_to_the_count_and_saved_root_the_pool_reports() {
     let run = anvil();
     let batch = Indexer::new(run.config)
         .ingest(run.head, &run.logs, Some(run.next_leaf_index))
@@ -155,10 +127,6 @@ fn saved(fixture: &Fixture, logs: &[RawLog]) -> Vec<usize> {
         .collect()
 }
 
-fn count_of(log: &RawLog) -> u64 {
-    u64::from_be_bytes(log.data[24..32].try_into().expect("8"))
-}
-
 fn refused(fixture: &Fixture, logs: &[RawLog]) -> IndexError {
     Indexer::new(fixture.config(0))
         .ingest(fixture.head, logs, None)
@@ -166,11 +134,11 @@ fn refused(fixture: &Fixture, logs: &[RawLog]) -> IndexError {
 }
 
 #[test]
-fn a_lazy_pool_indexes_to_the_table_of_the_same_chain_with_a_root_per_leaf() {
+fn few_saved_roots_give_the_table_a_root_per_leaf_gives() {
     let fixture = Fixture::load();
     let whole = Indexer::new(fixture.config(0))
         .ingest(fixture.head, &fixture.logs, Some(fixture.leaf_count))
-        .expect("old shape");
+        .expect("a root per leaf");
     let logs = fixture.lazy_logs(EVERY);
     let roots = saved(&fixture, &logs);
     assert!(roots.len() > 2, "the stream saves few roots");
@@ -182,7 +150,7 @@ fn a_lazy_pool_indexes_to_the_table_of_the_same_chain_with_a_root_per_leaf() {
 
     let batch = Indexer::new(fixture.config(0))
         .ingest(fixture.head, &logs, Some(fixture.leaf_count))
-        .expect("lazy shape");
+        .expect("few roots");
     assert_eq!(batch.leaves, whole.leaves);
     assert_eq!(batch.checkpoint.root, fixture.root);
     assert_eq!(batch.checkpoint.leaf_count, fixture.leaf_count);
@@ -215,7 +183,7 @@ fn a_root_saved_before_its_leaves_waits_for_them_within_the_batch() {
     let logs = fixture.lazy_logs(EVERY);
     let reference = Indexer::new(fixture.config(0))
         .ingest(fixture.head, &logs, None)
-        .expect("lazy shape");
+        .expect("few roots");
 
     // The pool's own initialisation: the root over leaf 0 comes before leaf 0.
     let first = saved(&fixture, &logs)[0];
@@ -325,7 +293,7 @@ fn a_gap_in_the_leaves_is_refused() {
 }
 
 #[test]
-fn a_lazy_replay_is_the_same_however_the_logs_are_split_and_resumed() {
+fn a_replay_with_few_roots_is_the_same_however_the_logs_are_split_and_resumed() {
     let fixture = Fixture::load();
     let logs = fixture.lazy_logs(EVERY);
     let whole = Indexer::new(fixture.config(0))
@@ -349,33 +317,6 @@ fn a_lazy_replay_is_the_same_however_the_logs_are_split_and_resumed() {
         assert_eq!(leaves, whole.leaves, "round {round}");
         assert_eq!(indexer.checkpoint(), whole.checkpoint, "round {round}");
     }
-}
-
-/// An older pool switched to lazy roots: per-insertion roots up to a point, then the pool
-/// saves the root over every leaf so far and continues lazily.
-#[test]
-fn a_pool_that_moved_to_lazy_roots_indexes_across_the_switch() {
-    let fixture = Fixture::load();
-    let lazy = fixture.lazy_logs(EVERY);
-    let switch = fixture.first_block + (fixture.head - fixture.first_block) / 2;
-    let mut logs: Vec<RawLog> = fixture
-        .logs
-        .iter()
-        .filter(|log| log.block_number <= switch)
-        .cloned()
-        .collect();
-    logs.extend(lazy.iter().filter(|log| log.block_number > switch).cloned());
-    let batch = Indexer::new(fixture.config(0))
-        .ingest(fixture.head, &logs, Some(fixture.leaf_count))
-        .expect("mixed");
-    let whole = Indexer::new(fixture.config(0))
-        .ingest(fixture.head, &lazy, None)
-        .expect("lazy");
-    assert_eq!(batch.leaves, whole.leaves);
-    assert_eq!(
-        batch.checkpoint.saved_leaf_count,
-        whole.checkpoint.saved_leaf_count
-    );
 }
 
 #[test]

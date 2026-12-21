@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   test:
-    name: KAT, codec parity, lint
+    name: KAT, fixtures, lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,14 +24,14 @@ jobs:
         run: poseidon2/check-provenance.sh
       - name: Poseidon2 provenance red-proof
         run: poseidon2/check-provenance-selftest.sh
-      - name: verify the chain fixture against its pinned hashes
+      - name: verify the chain fixtures against their pinned hashes
         working-directory: indexer/tests/generators
         run: sha256sum --check --strict SHA256SUMS
       - name: cargo fmt
         run: cargo fmt --all -- --check
       - name: cargo clippy
         run: cargo clippy --all-targets --locked -- -D warnings
-      - name: cargo test (KAT + codec parity)
+      - name: cargo test
         run: cargo test --all-targets --locked
       - name: cargo test --doc
         run: cargo test --doc --locked

@@ -1,9 +1,8 @@
 //! Replays a chain of pool logs and compares every leaf with what Howl's own code produces.
 //!
-//! The logs were ABI-encoded by ethers from the compiled pool of a release that saved a root
-//! per insertion (`LeafInserted`); the expected tags, cells and roots come from Howl's key
-//! derivation, record encoder and tree. Nothing on the expected side was computed by this
-//! crate.
+//! The leaves, tags and roots come from Howl's key derivation and tree, in the event shapes the
+//! live pool declares; the expected rows were cut from the logged words by a separate script.
+//! Nothing on the expected side was computed by this crate.
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -11,7 +10,7 @@ mod support;
 
 use howl_indexer::{
     genesis_leaf, Batch, IndexError, Indexer, Leaf, RawLog, TOPIC_CHECKPOINT_SAVED,
-    TOPIC_GENESIS_SEEDED, TOPIC_LEAF_INSERTED, TOPIC_NEW_NOTE, TOPIC_NEW_PRIVATE_MEMO,
+    TOPIC_GENESIS_SEEDED, TOPIC_NEW_NOTE, TOPIC_NEW_PRIVATE_MEMO, TOPIC_NOTE_COMPLETED,
 };
 use sha3::{Digest, Keccak256};
 use support::{Fixture, Rng};
@@ -42,46 +41,6 @@ fn refused(fixture: &Fixture, logs: &[RawLog]) -> IndexError {
     Indexer::new(fixture.config(0))
         .ingest(fixture.head, logs, None)
         .expect_err("the altered chain must be refused")
-}
-
-#[test]
-fn signature_hashes_are_the_keccak_of_the_abi_signatures() {
-    let keccak = |text: &str| -> [u8; 32] { Keccak256::digest(text.as_bytes()).into() };
-    assert_eq!(
-        TOPIC_LEAF_INSERTED,
-        keccak("LeafInserted(uint256,bytes32,bytes32)")
-    );
-    assert_eq!(
-        TOPIC_CHECKPOINT_SAVED,
-        keccak("CheckpointSaved(bytes32,uint256)")
-    );
-    assert_eq!(
-        TOPIC_GENESIS_SEEDED,
-        keccak("GenesisSeeded(uint256,bytes32)")
-    );
-    assert_eq!(
-        TOPIC_NEW_NOTE,
-        keccak("NewNote(uint256,bytes32,uint256,bytes32[7])")
-    );
-    assert_eq!(
-        TOPIC_NEW_PRIVATE_MEMO,
-        keccak("NewPrivateMemo(uint256,bytes32,uint256,uint256,uint256,bytes32[7])")
-    );
-
-    // And they are the hashes the compiled pool ABI yields.
-    let fixture = Fixture::load();
-    for (name, topic) in [
-        ("LeafInserted", TOPIC_LEAF_INSERTED),
-        ("GenesisSeeded", TOPIC_GENESIS_SEEDED),
-        ("NewNote", TOPIC_NEW_NOTE),
-        ("NewPrivateMemo", TOPIC_NEW_PRIVATE_MEMO),
-    ] {
-        assert_eq!(
-            support::word(fixture.topics[name].as_str().expect("topic")),
-            topic,
-            "{name}"
-        );
-    }
 }
 
 #[test]
@@ -128,7 +87,7 @@ fn every_note_cell_decodes_and_the_genesis_cell_does_not() {
     for leaf in notes {
         let record = howl_record::decode(&leaf.cell).expect("note cell decodes");
         assert_eq!(record.leaf_index, leaf.leaf_index);
-        assert_eq!(record.commitment_prefix, leaf.commitment[..16]);
+        assert_eq!(record.leaf_prefix, leaf.commitment[..16]);
     }
 }
 
@@ -165,38 +124,6 @@ fn a_replay_is_the_same_table_however_the_logs_are_split() {
         assert_eq!(leaves, whole.leaves, "round {round}");
         assert_eq!(indexer.checkpoint(), whole.checkpoint, "round {round}");
     }
-}
-
-/// The pool writes `RootSaved` right before every `LeafInserted`. A stream that carries it, as
-/// an unfiltered read of the pool's address does, indexes to the same table.
-#[test]
-fn the_root_saved_log_before_every_insert_changes_nothing() {
-    let fixture = Fixture::load();
-    let whole = replay_once(&fixture);
-    let root_saved: [u8; 32] = Keccak256::digest(b"RootSaved(bytes32)").into();
-    let mut logs = Vec::new();
-    for log in &fixture.logs {
-        let mut log = log.clone();
-        log.log_index = log.log_index * 2 + 1;
-        if is(&log, TOPIC_LEAF_INSERTED, fixture.pool) {
-            let mut new_root = [0u8; 32];
-            new_root.copy_from_slice(&log.data[32..64]);
-            logs.push(RawLog {
-                log_index: log.log_index - 1,
-                topics: vec![root_saved, new_root],
-                data: Vec::new(),
-                ..log.clone()
-            });
-        }
-        logs.push(log);
-    }
-    assert!(logs.len() > fixture.logs.len(), "no RootSaved was added");
-    let batch = Indexer::new(fixture.config(0))
-        .ingest(fixture.head, &logs, Some(fixture.leaf_count))
-        .expect("the stream with RootSaved indexes");
-    assert_eq!(batch.leaves, whole.leaves);
-    assert_eq!(batch.checkpoint.root, whole.checkpoint.root);
-    assert_eq!(batch.checkpoint.leaf_count, whole.checkpoint.leaf_count);
 }
 
 #[test]
@@ -237,7 +164,7 @@ fn only_blocks_below_the_finality_line_are_read() {
             .logs
             .iter()
             .filter(|log| {
-                is(log, TOPIC_LEAF_INSERTED, fixture.pool) && log.block_number <= final_block
+                is(log, TOPIC_CHECKPOINT_SAVED, fixture.pool) && log.block_number <= final_block
             })
             .count();
         assert_eq!(
@@ -289,48 +216,137 @@ fn an_indexer_resumed_from_a_checkpoint_continues_identically() {
     );
 }
 
+/// The root over `count` leaves of the whole chain, which every test below expects to be met or
+/// missed.
+fn ahead(fixture: &Fixture, leaf: u64) -> impl Fn(IndexError) -> bool + '_ {
+    let at = find(fixture, TOPIC_CHECKPOINT_SAVED, leaf as usize);
+    let root = &fixture.logs[at];
+    move |e| {
+        e == IndexError::LeafOutOfOrder {
+            block: fixture.logs[note_of(fixture, leaf + 1)].block_number,
+            log_index: fixture.logs[note_of(fixture, leaf + 1)].log_index,
+            found: leaf + 1,
+            expected: leaf,
+        } || e
+            == IndexError::CheckpointAhead {
+                block: root.block_number,
+                log_index: root.log_index,
+                leaf_count: leaf + 1,
+                indexed: leaf,
+            }
+    }
+}
+
+/// Position, in the fixture's logs, of the note event of leaf `leaf`.
+fn note_of(fixture: &Fixture, leaf: u64) -> usize {
+    fixture
+        .logs
+        .iter()
+        .position(|log| {
+            (is(log, TOPIC_NEW_NOTE, fixture.pool) || is(log, TOPIC_NEW_PRIVATE_MEMO, fixture.pool))
+                && log.topics[1][24..] == leaf.to_be_bytes()
+        })
+        .expect("a note")
+}
+
 #[test]
-fn a_leaf_with_no_readable_describing_event_stops_the_indexer() {
+fn a_leaf_with_no_readable_event_stops_the_indexer() {
     let fixture = Fixture::load();
 
-    // The describing event is missing.
+    // The event is missing.
     let mut logs = fixture.logs.clone();
-    logs.remove(find(&fixture, TOPIC_NEW_NOTE, 5));
+    logs.remove(note_of(&fixture, 6));
+    assert!(ahead(&fixture, 6)(refused(&fixture, &logs)));
+
+    // It seals another count of words: a new signature, which this build does not read.
+    for (abi, words) in [("bytes32[7]", 7), ("bytes32[4]", 4)] {
+        let mut logs = fixture.logs.clone();
+        let at = find(&fixture, TOPIC_NEW_NOTE, 5);
+        let leaf = u64::from_be_bytes(logs[at].topics[1][24..].try_into().expect("8"));
+        logs[at].topics[0] =
+            Keccak256::digest(format!("NewNote(uint256,bytes32,uint256,{abi})")).into();
+        logs[at].data.resize(32 + words * 32, 0);
+        assert!(ahead(&fixture, leaf)(refused(&fixture, &logs)), "{abi}");
+    }
+
+    // On the last leaf of the range, the root over it is what tells.
+    let mut logs = fixture.logs.clone();
+    let last = fixture.leaf_count - 1;
+    logs.remove(note_of(&fixture, last));
     assert!(matches!(
         refused(&fixture, &logs),
-        IndexError::UnpairedLeaf { .. }
+        IndexError::CheckpointAhead { indexed, .. } if indexed == last
     ));
+}
 
-    // The ciphertext grew a word: a new signature, which this build does not read.
-    let mut logs = fixture.logs.clone();
-    let at = find(&fixture, TOPIC_NEW_NOTE, 5);
-    logs[at].topics[0] = Keccak256::digest(b"NewNote(uint256,bytes32,uint256,bytes32[8])").into();
-    logs[at].data.extend_from_slice(&[0u8; 32]);
-    assert!(matches!(
-        refused(&fixture, &logs),
-        IndexError::UnpairedLeaf { .. }
-    ));
-
-    // The same on the last leaf of the range, where nothing follows to expose it.
-    let mut logs = fixture.logs.clone();
-    let last = fixture.leaf_count as usize - 1;
-    let at = logs
+#[test]
+fn a_completion_marks_the_note_right_before_it_and_no_other() {
+    let fixture = Fixture::load();
+    // A chain with no roots leaves room for a log between any two.
+    let spread: Vec<RawLog> = fixture
+        .logs
         .iter()
-        .rposition(|log| {
-            is(log, TOPIC_NEW_NOTE, fixture.pool) || is(log, TOPIC_NEW_PRIVATE_MEMO, fixture.pool)
+        .filter(|log| !is(log, TOPIC_CHECKPOINT_SAVED, fixture.pool))
+        .map(|log| RawLog {
+            log_index: log.log_index * 3,
+            ..log.clone()
         })
-        .expect("a note");
-    logs.remove(at);
-    assert!(matches!(
-        refused(&fixture, &logs),
-        IndexError::UnpairedLeaf { leaf_index, .. } if leaf_index as usize == last
-    ));
+        .collect();
+    let completion = |note: &RawLog, gap: u64| RawLog {
+        log_index: note.log_index + gap,
+        topics: vec![TOPIC_NOTE_COMPLETED, note.topics[1], [7; 32]],
+        data: Vec::new(),
+        ..note.clone()
+    };
+    let note = |topic| {
+        spread
+            .iter()
+            .find(|log| is(log, topic, fixture.pool))
+            .expect("a note")
+    };
+    let own = note(TOPIC_NEW_NOTE);
+    let run = |extra: RawLog| {
+        let mut logs = spread.clone();
+        logs.push(extra);
+        Indexer::new(fixture.config(0)).ingest(fixture.head, &logs, Some(fixture.leaf_count))
+    };
+
+    let plain = Indexer::new(fixture.config(0))
+        .ingest(fixture.head, &spread, None)
+        .expect("indexes");
+    let done = run(completion(own, 1)).expect("a completed note");
+    let completed = own.topics[1][31] as usize;
+    for (at, (was, now)) in plain.leaves.iter().zip(&done.leaves).enumerate() {
+        if at == completed {
+            let mut cell = was.cell;
+            assert_eq!(cell[1], 0);
+            cell[1] = 2;
+            assert_eq!(now.cell, cell);
+            assert_eq!(now.commitment, was.commitment);
+        } else {
+            assert_eq!(was, now);
+        }
+    }
+
+    // Not the next log, not an own note, or another leaf.
+    let mut other = completion(own, 1);
+    other.topics[1][31] ^= 1;
+    for stray in [
+        completion(own, 2),
+        completion(note(TOPIC_NEW_PRIVATE_MEMO), 1),
+        other,
+    ] {
+        assert!(matches!(
+            run(stray),
+            Err(IndexError::StrayCompletion { .. })
+        ));
+    }
 }
 
 #[test]
 fn a_recognised_event_of_another_width_is_refused() {
     let fixture = Fixture::load();
-    for (topic, expected) in [(TOPIC_NEW_NOTE, 256), (TOPIC_NEW_PRIVATE_MEMO, 288)] {
+    for (topic, expected) in [(TOPIC_NEW_NOTE, 192), (TOPIC_NEW_PRIVATE_MEMO, 288)] {
         for delta in [-32i64, 32] {
             let mut logs = fixture.logs.clone();
             let at = find(&fixture, topic, 2);
@@ -372,9 +388,9 @@ fn a_recognised_event_of_another_width_is_refused() {
 fn missing_reordered_or_altered_leaves_are_refused() {
     let fixture = Fixture::load();
 
-    // A whole insertion is missing.
+    // A leaf is missing with its root.
     let mut logs = fixture.logs.clone();
-    let at = find(&fixture, TOPIC_LEAF_INSERTED, 40);
+    let at = note_of(&fixture, 40);
     logs.drain(at..=at + 1);
     assert!(matches!(
         refused(&fixture, &logs),
@@ -385,50 +401,19 @@ fn missing_reordered_or_altered_leaves_are_refused() {
         }
     ));
 
-    // The insertion is missing and its describing event is not: the leaf reads as a lazily
-    // saved pool's would, and the next insertion's root covers it.
-    let mut logs = fixture.logs.clone();
-    logs.remove(find(&fixture, TOPIC_LEAF_INSERTED, 40));
-    let batch = Indexer::new(fixture.config(0))
-        .ingest(fixture.head, &logs, Some(fixture.leaf_count))
-        .expect("leaf 40 is checked by the root after leaf 41");
-    assert_eq!(batch.leaves, replay_once(&fixture).leaves);
+    // A root differs from the one the leaves hash to, or a leaf from the one the root covers.
+    let root = find(&fixture, TOPIC_CHECKPOINT_SAVED, 40);
+    let note = note_of(&fixture, 40);
+    for (at, topic) in [(root, 1), (note, 2)] {
+        let mut logs = fixture.logs.clone();
+        logs[at].topics[topic][31] ^= 1;
+        assert!(matches!(
+            refused(&fixture, &logs),
+            IndexError::RootMismatch { leaf_index: 40, .. }
+        ));
+    }
 
-    // An insertion names another leaf than its describing event, with the root over it.
-    let mut logs = fixture.logs.clone();
-    let at = find(&fixture, TOPIC_LEAF_INSERTED, 40);
-    logs[at].data[31] ^= 1;
-    assert!(matches!(
-        refused(&fixture, &logs),
-        IndexError::PairMismatch {
-            event: "LeafInserted",
-            reason: "another commitment",
-            ..
-        }
-    ));
-
-    // A root differs from the one the leaves hash to.
-    let mut logs = fixture.logs.clone();
-    let at = find(&fixture, TOPIC_LEAF_INSERTED, 40);
-    logs[at].data[63] ^= 1;
-    assert!(matches!(
-        refused(&fixture, &logs),
-        IndexError::RootMismatch { leaf_index: 40, .. }
-    ));
-
-    // The describing event names another commitment than the inserted leaf.
-    let mut logs = fixture.logs.clone();
-    let at = find(&fixture, TOPIC_NEW_NOTE, 7);
-    logs[at].topics[2][31] ^= 1;
-    assert!(matches!(
-        refused(&fixture, &logs),
-        IndexError::PairMismatch {
-            reason: "another commitment",
-            ..
-        }
-    ));
-
-    // Two describing events trade places.
+    // Two notes trade places.
     let mut logs = fixture.logs.clone();
     let (a, b) = (
         find(&fixture, TOPIC_NEW_NOTE, 7),
@@ -463,17 +448,16 @@ fn a_field_at_or_above_the_modulus_is_refused() {
         }
     ));
 
-    // Word 1 of the ciphertext is kept; word 0 is not stored and is not read.
+    // A sealed word is carried as logged, whatever it holds.
     let mut logs = fixture.logs.clone();
     let at = find(&fixture, TOPIC_NEW_NOTE, 1);
-    logs[at].data[64..96].copy_from_slice(&modulus);
-    assert!(matches!(
-        refused(&fixture, &logs),
-        IndexError::NonCanonicalField {
-            field: "packedCiphertext",
-            ..
-        }
-    ));
+    logs[at].data[64..96].copy_from_slice(&[0xff; 32]);
+    let leaf = usize::from(logs[at].topics[1][31]);
+    let batch = Indexer::new(fixture.config(0))
+        .ingest(fixture.head, &logs, None)
+        .expect("indexes");
+    let row = howl_record::decode(&batch.leaves[leaf].cell).expect("decodes");
+    assert_eq!(row.sealed[1], [0xff; 32]);
 }
 
 #[test]
@@ -493,7 +477,7 @@ fn logs_of_another_deployment_are_ignored_and_would_not_pass_as_the_pools() {
     }
     assert!(matches!(
         refused(&fixture, &logs),
-        IndexError::RootMismatch { .. } | IndexError::PairMismatch { .. }
+        IndexError::RootMismatch { .. } | IndexError::LeafOutOfOrder { .. }
     ));
 }
 
@@ -510,44 +494,19 @@ fn the_genesis_leaf_binds_the_configured_chain() {
         })
     ));
 
-    // A pool seeded with another genesis leaf under this chain id. The insertion and the
-    // seeding event agree with each other and with the root, so only the leaf's value
-    // tells. Then each of the two naming a leaf the other does not: a seeding event of
-    // another leaf is the genesis check's, an insertion of another leaf the pairing's.
+    // A pool seeded with another genesis leaf under this chain id, the root over it agreeing.
     let foreign = genesis_leaf(fixture.chain_id + 1);
     assert_ne!(foreign, fixture.leaves[0].commitment);
-    let inserted = find(&fixture, TOPIC_LEAF_INSERTED, 0);
-    let seeded = find(&fixture, TOPIC_GENESIS_SEEDED, 0);
-    for (in_insertion, in_seeding) in [(true, true), (false, true), (true, false)] {
-        let mut logs = fixture.logs.clone();
-        if in_insertion {
-            logs[inserted].data = [foreign, foreign].concat();
+    let mut logs = fixture.logs.clone();
+    logs[find(&fixture, TOPIC_CHECKPOINT_SAVED, 0)].topics[1] = foreign;
+    logs[find(&fixture, TOPIC_GENESIS_SEEDED, 0)].data = foreign.to_vec();
+    assert!(matches!(
+        refused(&fixture, &logs),
+        IndexError::GenesisMismatch {
+            reason: "another genesis leaf",
+            ..
         }
-        if in_seeding {
-            logs[seeded].data = foreign.to_vec();
-        }
-        let refusal = refused(&fixture, &logs);
-        assert!(
-            if in_seeding {
-                matches!(
-                    refusal,
-                    IndexError::GenesisMismatch {
-                        reason: "another genesis leaf",
-                        ..
-                    }
-                )
-            } else {
-                matches!(
-                    refusal,
-                    IndexError::PairMismatch {
-                        reason: "another commitment",
-                        ..
-                    }
-                )
-            },
-            "insertion altered: {in_insertion}, seeding altered: {in_seeding}: {refusal:?}"
-        );
-    }
+    ));
 
     // A note where the genesis leaf belongs.
     let mut logs = fixture.logs.clone();
@@ -574,13 +533,15 @@ fn a_refused_batch_changes_nothing() {
     let first = indexer.ingest(middle, &fixture.logs, None).expect("first");
     let before = indexer.checkpoint();
 
-    // The log source lost the tail of the range, cut cleanly between two insertions. Only
+    // The log source lost the tail of the range, cut cleanly between two leaves. Only
     // the pool's own count can tell.
     let cut = fixture
         .logs
         .iter()
-        .rposition(|log| is(log, TOPIC_LEAF_INSERTED, fixture.pool))
-        .expect("an insertion");
+        .rposition(|log| {
+            is(log, TOPIC_NEW_NOTE, fixture.pool) || is(log, TOPIC_NEW_PRIVATE_MEMO, fixture.pool)
+        })
+        .expect("a note");
     let truncated = &fixture.logs[..cut];
     let lost = indexer.ingest(fixture.head, truncated, Some(fixture.leaf_count));
     assert_eq!(
