@@ -4,8 +4,8 @@ Rust crates for serving Howl notes to wallets over private information retrieval
 repository is part of the [Raven](https://github.com/hisoka-io/raven) PIR framework, which
 includes it as a git submodule at `adapters/howl`.
 
-- `howl-poseidon2` (`poseidon2/`): Poseidon2 over the BN254 scalar field, byte-identical to
-  Aztec's `poseidon2Hash`. It is not Poseidon-BN254.
+- `howl-poseidon2` (`poseidon2/`): Poseidon2 over the BLS12-381 scalar field (t = 4), byte-identical
+  to the hash of Howl's wallet, circuits and pool. It exports the field, `Fr`, for the other crates.
 - `howl-record` (`record/`): a note's private row, 246 payload bytes inside a 256-byte PIR cell:
   the sealed words as the pool logged them, with the leaf index and the first bytes of the leaf.
   Unused bytes are zero, and decoders refuse a row that uses them.
@@ -40,33 +40,44 @@ Minimum Rust version: 1.89.
 ## Poseidon2 test vectors
 
 `poseidon2/tests/generators/` holds the vector generators, a Python and a JavaScript reference
-implementation, and the round constants they read. `SHA256SUMS` pins the other files there along
-with both corpora in `poseidon2/tests/vectors/`. The provenance check verifies those hashes and
-regenerates both corpora byte for byte from the JavaScript reference; it needs Node.js 20:
+implementation, and the round constants they read. The constants are the instance
+`POSEIDON2_BLS_4_PARAMS` of [HorizenLabs/poseidon2](https://github.com/HorizenLabs/poseidon2)
+(MIT or Apache-2.0, commit `055bde3f`), read from Howl's wallet source by `extract-constants.mjs`.
+`SHA256SUMS` pins the other files there along with the three corpora in `poseidon2/tests/vectors/`:
+permutation and sponge vectors from Howl's wallet, and the untagged hash vectors of Howl's
+circuits. The provenance check verifies those hashes, regenerates the first two corpora byte for
+byte from the JavaScript reference and recomputes the third with it; it needs Node.js 20:
 
 ```bash
 poseidon2/check-provenance.sh
 poseidon2/check-provenance-selftest.sh
 ```
 
-To regenerate against Aztec itself, install `@aztec/foundation@2.1.11`, point
-`AZTEC_FOUNDATION_ROOT` at that package's root, and run `gen-kats.mjs` or `gen-perm-kats.mjs`
-with Node. The generators refuse a missing or different version of the package.
-
 ## Chain fixtures
 
-`indexer/tests/generators/SHA256SUMS` pins the three chains of logs the tests replay, and the
-generator of the second:
+`indexer/tests/generators/SHA256SUMS` pins the three chains of logs the tests replay and their
+generators:
 
-- `chain.json`: 160 leaves with a root saved after each. Leaves, tags, wallet keys and roots are
-  the ones Howl's own code gives, and each leaf carries its expected row and its entry in the
-  public tag index (`prefix`; `prefix_rule` states the derivation). The feed tests here and the
-  store and node tests in Raven replay it too.
+- `chain.json`: 160 leaves with a root saved after each. Leaves, tags and roots are the ones Howl's
+  wallet code mints (`chain.test.ts`), and each leaf carries its expected row and its entry in the
+  public tag index (`prefix`; `prefix_rule` states the derivation). Two wallets list the tags their
+  seeds derive and the leaves they own. The feed tests here and the store and node tests in Raven
+  replay it too.
 - `recorded-history.json`: the recorded history of Howl's wallet tests, written back as logs by
-  the wallet's own log writer. `recorded-history.test.ts` says how to run it.
+  the wallet's own log writer (`recorded-history.test.ts`).
 - `live-run.json`: the logs of the pool, its keystore and every contract they name, from a full
-  run of Howl's contracts on anvil (`rehearse-local.sh`), with the pool's own last saved root.
-  It holds every kind of note, a module settlement and a keystore failover.
+  run of Howl's contracts on anvil (`rehearse-local.sh`), with the pool's own last saved root
+  (`live-run.sh`). It holds every kind of note, a module settlement and a keystore failover.
+
+## Regenerating the vectors
+
+Every vector comes from a checkout of [hisoka-io/darkpool](https://github.com/hisoka-io/darkpool)
+with its dependencies installed. One command remakes the constants, the corpora and the first two
+chains, and the third as well when given the endpoint of a chain that holds a full run:
+
+```bash
+./regenerate-vectors.sh <darkpool checkout> [<rpc url> <pool> <keystore>]
+```
 
 ## License
 
