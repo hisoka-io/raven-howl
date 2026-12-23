@@ -21,5 +21,12 @@ ln -s "$wallets/node_modules" "$copy/packages/wallets/node_modules"
 cp "$generator" "$copy/packages/wallets/src/__tests__/"
 
 cd "$copy/packages/wallets"
+# node_modules is the checkout's own: the run's cache stays in the copy
+cat >generator.config.ts <<'CONFIG'
+import { mergeConfig } from "vitest/config";
+import base from "./vitest.config";
+
+export default mergeConfig(base, { cacheDir: ".vite" });
+CONFIG
 DARKPOOL_REV=$(git -C "$darkpool" rev-parse HEAD) OUT=$out \
-  node_modules/.bin/vitest run "src/__tests__/$(basename -- "$generator")"
+  node_modules/.bin/vitest run --config generator.config.ts "src/__tests__/$(basename -- "$generator")"

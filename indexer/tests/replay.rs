@@ -482,6 +482,42 @@ fn logs_of_another_deployment_are_ignored_and_would_not_pass_as_the_pools() {
 }
 
 #[test]
+fn the_pools_other_events_are_passed_over_wherever_the_pool_emits_them() {
+    let fixture = Fixture::load();
+    let read = [
+        TOPIC_CHECKPOINT_SAVED,
+        TOPIC_GENESIS_SEEDED,
+        TOPIC_NEW_NOTE,
+        TOPIC_NEW_PRIVATE_MEMO,
+        TOPIC_NOTE_COMPLETED,
+    ];
+    let other = |log: &RawLog| {
+        log.address == fixture.pool && log.topics.first().is_some_and(|t| !read.contains(t))
+    };
+    let leaf = |log: &RawLog| {
+        is(log, TOPIC_NEW_NOTE, fixture.pool) || is(log, TOPIC_NEW_PRIVATE_MEMO, fixture.pool)
+    };
+    let seeded = |log: &RawLog| is(log, TOPIC_GENESIS_SEEDED, fixture.pool);
+    let saved = |log: &RawLog| is(log, TOPIC_CHECKPOINT_SAVED, fixture.pool);
+    let follows = |first: &dyn Fn(&RawLog) -> bool, then: &dyn Fn(&RawLog) -> bool| {
+        fixture.logs.windows(2).any(|pair| {
+            pair[0].block_number == pair[1].block_number && first(&pair[0]) && then(&pair[1])
+        })
+    };
+    assert!(follows(&other, &leaf), "none right before a leaf");
+    assert!(
+        follows(&leaf, &other),
+        "none between a leaf and the root saved over it"
+    );
+    assert!(follows(&seeded, &other), "none after the genesis leaf");
+    assert!(follows(&other, &saved), "none right before a saved root");
+
+    let batch = replay_once(&fixture);
+    assert_eq!(batch.leaves.len() as u64, fixture.leaf_count);
+    assert_eq!(batch.checkpoint.root, fixture.root);
+}
+
+#[test]
 fn the_genesis_leaf_binds_the_configured_chain() {
     let fixture = Fixture::load();
     let mut config = fixture.config(0);

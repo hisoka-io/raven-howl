@@ -1,10 +1,11 @@
-// Writes a chain of 160 leaves minted by Howl's wallet code, as pool logs with a root saved after every leaf, and the
-// tags each test wallet scans for. Run by regenerate-vectors.sh at the root of this repository.
+// Writes a chain of 160 leaves minted by Howl's wallet code, as pool logs with a root saved after every leaf and the
+// pool's other events where the pool emits them, and the tags each test wallet derives from its seed and its own spends.
+// Run by regenerate-vectors.sh at the root of this repository.
 import { writeFileSync } from "node:fs";
 import { getAddress } from "ethers";
 import { expect, it } from "vitest";
 import { Fr } from "../crypto/fields";
-import { addressTag, depositEphemeral, SCAN_GAP, SeedRoot } from "../keys";
+import { addressTag, changeEphemeral, depositEphemeral, SCAN_GAP, SeedRoot, transactionSecrets } from "../keys";
 import { deriveAddress } from "../keys/account";
 import { newSeededTree } from "../merkle/genesis";
 import { fixedBase } from "../note";
@@ -21,10 +22,18 @@ const LAYOUT =
   "203: 206:nn 209: 211:nn 212: 215:DR 216: 218:DRnn 219: 222: 224:nnmn 225: 226:n 227:mnn 229:nmn 230:nn 232:n " +
   "235:nn 238:nnnnnn 240:nnnnnn 241: 244: 247:nnn 249:nn 250: 251:n 253:n 254:n 259:";
 
+const hex = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`;
 const CHAIN = 31337n;
 const ASSET = 0xa11cen + CHAIN * (1n << 160n);
 const COMPLIANCE_SECRET = 0xc0ffeen;
 const OTHER_CONTRACT = getAddress("0x00000000000000000000000000000000000000d0");
+const TOKEN = getAddress(`0x${(ASSET & ((1n << 160n) - 1n)).toString(16).padStart(40, "0")}`);
+const ADMIN = getAddress("0x00000000000000000000000000000000000000a0");
+const KEY_VERIFIER = getAddress("0x00000000000000000000000000000000000000c0");
+const SUBMITTER = getAddress("0x00000000000000000000000000000000000000e0");
+const RECIPIENT = getAddress("0x00000000000000000000000000000000000000f0");
+const DEFAULT_ADMIN_ROLE = hex(0n);
+const INITIALIZED_VERSION = 1n;
 const MNEMONICS = {
   alice: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
   bob: "legal winner thank year wave sausage worth useful legal winner thank yellow",
@@ -50,7 +59,6 @@ const ROW_KIND = { own: 0, payment: 1 };
 const LEAF_PREFIX_BYTES = 16;
 const DECOY_BITS = 248n;
 
-const hex = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`;
 const MASK = (1n << 64n) - 1n;
 let seed = 0x9e3779b97f4a7c15n;
 const next = (): bigint => {
@@ -95,9 +103,13 @@ it("writes the vector", async () => {
       if (can(wallet(label))) return wallet(label);
     return null;
   };
+  const deposited = new Map<number, bigint>();
   const deposit = async () => {
     const w = actor(() => true)!;
-    await pool.deposit(w, await address(w, below(ADDRESSES)), LANE, 1_000n + below(1_000n), ASSET);
+    const to = await address(w, below(ADDRESSES));
+    const value = 1_000n + below(1_000n);
+    deposited.set(pool.actions.length, value);
+    await pool.deposit(w, to, LANE, value, ASSET);
   };
   const spendable = (w: LiveWallet) => w.unspent().filter((n) => n.note.value >= 2n);
   const joinable = (w: LiveWallet): [LiveNote, LiveNote] | null => {
@@ -112,7 +124,6 @@ it("writes the vector", async () => {
   const leaves: Record<string, unknown>[] = [
     { leaf_index: 0, kind: "genesis", commitment: genesis.toString(), tag: null, prefix: `0x${"00".repeat(PREFIX_BYTES)}`, cell: null },
   ];
-  const selfTags = new Map<bigint, bigint>();
   let landed = 0;
 
   for (const entry of LAYOUT.split(" ")) {
@@ -123,17 +134,18 @@ it("writes the vector", async () => {
     const saved = (at: string, root: bigint, count: bigint) =>
       push(at, POOL_PASSIVE_EVENTS.encodeEventLog("CheckpointSaved", [hex(root), count]));
     const land = async () => {
-      for (const action of pool.actions.slice(landed)) {
+      for (const [at, action] of [...pool.actions.entries()].slice(landed)) {
         if (action.record !== null) push(TEST_POOL, POOL_EVENTS.encodeEventLog("SenderRecord", [...action.record]));
+        if (action.circuit === "deposit")
+          push(TEST_POOL, POOL_PASSIVE_EVENTS.encodeEventLog("Deposited", [SUBMITTER, TOKEN, deposited.get(at)!]));
         for (const nf of action.nullifiers) push(TEST_POOL, POOL_EVENTS.encodeEventLog("NullifierSpent", [hex(nf)]));
         for (const o of action.outputs as OutputRow[]) {
           const tag = o.kind === "payment" ? o.tag : o.ephX;
           if (o.kind === "payment")
             push(TEST_POOL, POOL_EVENTS.encodeEventLog("NewPrivateMemo", [o.leafIndex, hex(o.leaf), o.tag, o.ephX, o.cekWrap, o.ciphertext.map(hex)]));
-          else {
-            push(TEST_POOL, POOL_EVENTS.encodeEventLog("NewNote", [o.leafIndex, hex(o.leaf), o.ephX, o.ciphertext.map(hex)]));
-            selfTags.set(o.leafIndex, o.ephX);
-          }
+          else push(TEST_POOL, POOL_EVENTS.encodeEventLog("NewNote", [o.leafIndex, hex(o.leaf), o.ephX, o.ciphertext.map(hex)]));
+          if (action.circuit === "withdraw")
+            push(TEST_POOL, POOL_PASSIVE_EVENTS.encodeEventLog("Withdrawal", [hex(action.nullifiers[0]), RECIPIENT, SUBMITTER]));
           saved(TEST_POOL, (await tree.insert(new Fr(o.leaf))).toBigInt(), o.leafIndex + 1n);
           leaves.push({
             leaf_index: Number(o.leafIndex),
@@ -151,10 +163,13 @@ it("writes the vector", async () => {
     for (let at = 0; at < kinds.length; at++) {
       const kind = kinds[at];
       if (kind === "g") {
+        push(TEST_POOL, POOL_PASSIVE_EVENTS.encodeEventLog("RoleGranted", [DEFAULT_ADMIN_ROLE, ADMIN, ADMIN]));
+        push(TEST_POOL, POOL_PASSIVE_EVENTS.encodeEventLog("ComplianceKeyVerifierSet", [KEY_VERIFIER]));
         for (const k of pool.history().complianceKeys)
           push(TEST_POOL, POOL_EVENTS.encodeEventLog("ComplianceKeyRotated", [k.version - 1n, k.version, k.key.x, k.key.y]));
         saved(TEST_POOL, genesis.toBigInt(), 1n);
         push(TEST_POOL, POOL_EVENTS.encodeEventLog("GenesisSeeded", [CHAIN, genesis.toString()]));
+        push(TEST_POOL, POOL_EVENTS.encodeEventLog("Initialized", [INITIALIZED_VERSION]));
       } else if (kind === "D") {
         const words = [decoyWord(), decoyWord(), decoyWord(), decoyWord(), decoyWord()];
         push(OTHER_CONTRACT, POOL_EVENTS.encodeEventLog("NewNote", [BigInt(tree.nextLeafIndex), hex(decoyWord()), decoyWord(), words.map(hex)]));
@@ -196,7 +211,12 @@ it("writes the vector", async () => {
     const self = new Set<bigint>();
     for (let counter = 0n; counter < counters; counter++)
       self.add((await fixedBase(await depositEphemeral(w.fvk, CHAIN, LANE, counter))).x);
-    for (const leafIndex of own) if (selfTags.has(leafIndex)) self.add(selfTags.get(leafIndex)!);
+    const spends = [...new Set([...w.notes.values()].flatMap((n) => (n.spentIn === null ? [] : [n.spentIn])))].sort((a, b) => a - b);
+    for (const at of spends) {
+      const tx = await transactionSecrets(w.fvk, pool.actions[at].nullifiers[0]);
+      for (const o of pool.actions[at].outputs)
+        if (o.kind === "self") self.add((await fixedBase(await changeEphemeral(tx, o.position))).x);
+    }
     const incoming: bigint[] = [];
     for (let d = 0n; d < ADDRESSES + SCAN_GAP.address; d++) incoming.push(addressTag((await address(w, d)).address));
     candidates.set(label, new Set([...self, ...incoming].map(hex)));
@@ -220,7 +240,7 @@ it("writes the vector", async () => {
 
   const topic = (name: string) => (POOL_EVENTS.getEvent(name) ?? POOL_PASSIVE_EVENTS.getEvent(name))!.topicHash;
   const doc = {
-    source: `darkpool ${process.env.DARKPOOL_REV}: leaves, tags and roots from the wallet's own minting code, in the pool's event shapes, a root saved after every leaf`,
+    source: `darkpool ${process.env.DARKPOOL_REV}: leaves, tags and roots from the wallet's own minting code, in the pool's event shapes, a root saved after every leaf, beside the events of the pool that carry no leaf`,
     chain_id: Number(CHAIN),
     pool: TEST_POOL.toLowerCase(),
     topics: Object.fromEntries(["CheckpointSaved", "NewNote", "NewPrivateMemo", "GenesisSeeded"].map((n) => [n, topic(n)])),

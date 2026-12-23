@@ -1,4 +1,5 @@
-//! A wallet finds its notes in the published index using nothing but the tags its seed derives.
+//! A wallet finds its notes in the published index using nothing but the tags it derives from its
+//! seed and, for the outputs of its own spends, the first nullifier each spend published.
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 

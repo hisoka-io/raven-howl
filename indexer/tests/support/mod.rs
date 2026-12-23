@@ -94,7 +94,8 @@ pub struct ExpectedLeaf {
 /// key derivation, so a test finds notes the way a wallet does and derives nothing itself.
 pub struct FixtureWallet {
     pub label: String,
-    /// Ephemeral keys of its own notes: its deposit lane to the scan gap, and its spends' outputs.
+    /// Ephemeral keys of its own notes, each derived from its seed: its deposit lane to the scan
+    /// gap, and the self outputs of its spends from the first nullifier each spend published.
     pub self_tags: Vec<[u8; 32]>,
     /// The static tags of its receiving addresses, to the scan gap.
     pub incoming_tags: Vec<[u8; 32]>,
