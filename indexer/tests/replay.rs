@@ -1,7 +1,7 @@
 //! Replays a chain of pool logs and compares every leaf with what Howl's own code produces.
 //!
-//! The leaves, tags and roots come from Howl's key derivation and tree, in the event shapes the
-//! live pool declares; the expected rows were cut from the logged words by a separate script.
+//! The leaves, tags and roots come from Howl's wallet code and tree, in the event shapes the
+//! pool declares; the expected rows were cut from the logged words by the fixture's generator.
 //! Nothing on the expected side was computed by this crate.
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
@@ -434,7 +434,7 @@ fn missing_reordered_or_altered_leaves_are_refused() {
 fn a_field_at_or_above_the_modulus_is_refused() {
     let fixture = Fixture::load();
     let modulus =
-        support::word("0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001");
+        support::word("0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
 
     let mut logs = fixture.logs.clone();
     let at = find(&fixture, TOPIC_NEW_PRIVATE_MEMO, 1);

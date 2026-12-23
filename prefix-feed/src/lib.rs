@@ -7,9 +7,9 @@
 //! table. The index is the same bytes for every wallet and holds only values already on
 //! chain.
 //!
-//! The low-order bytes are used because a tag is a BN254 scalar: its leading byte never
-//! exceeds `0x30`, so the leading six bytes take about `2^45.6` values where the trailing six
-//! take `2^48`.
+//! The low-order bytes are used because a tag is a scalar of the BLS12-381 scalar field: its
+//! leading byte never exceeds `0x73`, so the leading six bytes take about `2^46.86` values where
+//! the trailing six take `2^48`.
 //!
 //! [`segment`] is the server half: rows from a cursor to the next segment boundary. A
 //! segment that reaches its boundary never changes again, and it carries nothing that does:

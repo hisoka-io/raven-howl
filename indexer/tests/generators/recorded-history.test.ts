@@ -1,9 +1,5 @@
-// Writes the recorded history of Howl's wallet tests back as chain logs, with the wallet's own log
-// writer. Run inside a darkpool checkout, as a test of packages/wallets:
-//   cp recorded-history.test.ts <darkpool>/packages/wallets/src/__tests__/
-//   cd <darkpool>/packages/wallets && OUT=<this crate>/tests/vectors/recorded-history.json \
-//     npx vitest run src/__tests__/recorded-history.test.ts
-import { execFileSync } from "node:child_process";
+// Writes the recorded history of Howl's wallet tests back as chain logs, with the wallet's own log writer.
+// Run by regenerate-vectors.sh at the root of this repository, as a test of packages/wallets.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "vitest";
@@ -17,9 +13,8 @@ it("writes the vector", async () => {
     readFileSync(join(__dirname, "vectors", "restore-history.json"), "utf8"),
   );
   const logs = await historyLogs(history);
-  const rev = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const doc = {
-    source: `darkpool ${rev}: restore-history.json through helpers/chainLogs.ts`,
+    source: `darkpool ${process.env.DARKPOOL_REV}: restore-history.json through helpers/chainLogs.ts`,
     chain_id: Number(history.chainId),
     pool: POOL.toLowerCase(),
     keystore: history.keystore.address.toLowerCase(),

@@ -1,10 +1,10 @@
-// Sponge vectors from Aztec's poseidon2Hash - the oracle Howl's generator wraps.
+// Sponge vectors from the poseidon2Hash of Howl's wallet.
 // Deterministic: the pseudo-random stream is seeded, so this regenerates identically.
-import { loadAztecFoundation } from "./aztec-foundation.mjs";
-const { poseidon2Hash, Fr } = await loadAztecFoundation();
+import { loadHowlWallets } from "./howl-wallets.mjs";
+const { poseidon2Hash, Fr } = await loadHowlWallets();
 
-const P = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
-const hex = (fr) => "0x" + fr.toBuffer().toString("hex");
+const P = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
+const hex = (fr) => fr.toString();
 const vectors = [];
 const add = async (label, inputs) => {
   const out = await poseidon2Hash(inputs.map((x) => new Fr(BigInt(x))));
@@ -34,7 +34,7 @@ await add("order_ba", [9, 7]);
 await add("repeat_same_3", [5, 5, 5]);
 await add("repeat_same_4", [5, 5, 5, 5]);
 // Powers of two across the limb boundaries of the field representation.
-for (const s of [63, 64, 65, 127, 128, 129, 191, 192, 253])
+for (const s of [63, 64, 65, 127, 128, 129, 191, 192, 253, 254])
   await add(`pow2_${s}`, [(1n << BigInt(s)).toString()]);
 
 let st = 88172645463325252n;
@@ -43,4 +43,4 @@ for (let i = 0; i < 12; i++) {
   const n = 1 + Number(next() % 9n);
   await add(`rand_${i}_len${n}`, Array.from({ length: n }, () => ((next() * next()) % P).toString()));
 }
-console.log(JSON.stringify({ source: "@aztec/foundation@2.1.11 poseidon2Hash", vectors }, null, 2));
+console.log(JSON.stringify({ source: "Howl packages/wallets/src/crypto/Poseidon.ts poseidon2Hash", vectors }, null, 2));

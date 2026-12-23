@@ -9,8 +9,8 @@
 #[path = "../../indexer/tests/support/mod.rs"]
 mod support;
 
-use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
+use howl_poseidon2::Fr;
 use howl_prefix_feed::{segment, PrefixIndex, PREFIX_BYTES};
 use support::Rng;
 
@@ -90,17 +90,17 @@ fn at_six_bytes_a_million_notes_give_a_wallet_no_chance_matches() {
         );
     }
 
-    // The leading six bytes of a BN254 scalar stop at those of the largest scalar, so they
-    // take 2^45.6 values, 5.29 times fewer.
+    // The leading six bytes of a scalar stop at those of the largest scalar, so they take
+    // 2^46.86 values, 2.21 times fewer.
     let largest = (-Fr::from(1u64)).into_bigint().to_bytes_be();
     let leading_values = largest[..PREFIX_BYTES]
         .iter()
         .fold(0u64, |value, byte| value << 8 | u64::from(*byte))
         + 1;
-    assert_eq!(leading_values, 53_207_371_014_450);
+    assert_eq!(leading_values, 127_464_551_688_606);
     let leading = expected(1e6, 100.0, leading_values as f64);
     let ratio = leading / expected(1e6, 100.0, values);
-    assert!((ratio - 5.290).abs() < 5e-4, "{ratio}");
-    assert!((leading - 1.879e-6).abs() < 5e-10, "{leading}");
+    assert!((ratio - 2.208).abs() < 5e-4, "{ratio}");
+    assert!((leading - 7.845e-7).abs() < 5e-11, "{leading}");
     println!("leading-byte prefix, rows=1e6 tags=100: {leading:.3e} ({ratio:.2} times more)");
 }

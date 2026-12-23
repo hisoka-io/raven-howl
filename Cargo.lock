@@ -21,13 +21,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "ark-bn254"
+name = "ark-bls12-381"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d69eab57e8d2663efa5c63135b2af4f396d66424f88954c21104125ab6b3e6bc"
+checksum = "3df4dcc01ff89867cd86b0da835f23c3f02738353aaee7dde7495af71363b8d5"
 dependencies = [
  "ark-ec",
  "ark-ff",
+ "ark-serialize",
  "ark-std",
 ]
 
@@ -267,7 +268,6 @@ dependencies = [
 name = "howl-indexer"
 version = "0.1.0-alpha.0"
 dependencies = [
- "ark-bn254",
  "ark-ff",
  "howl-poseidon2",
  "howl-record",
@@ -280,7 +280,7 @@ dependencies = [
 name = "howl-poseidon2"
 version = "0.1.0-alpha.0"
 dependencies = [
- "ark-bn254",
+ "ark-bls12-381",
  "ark-ff",
  "serde_json",
  "thiserror",
@@ -290,7 +290,6 @@ dependencies = [
 name = "howl-prefix-feed"
 version = "0.1.0-alpha.0"
 dependencies = [
- "ark-bn254",
  "ark-ff",
  "howl-indexer",
  "howl-poseidon2",

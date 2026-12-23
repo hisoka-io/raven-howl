@@ -90,19 +90,22 @@ pub struct ExpectedLeaf {
     pub cell: Option<Vec<u8>>,
 }
 
-pub struct FixtureKey {
-    pub index: u64,
-    pub x: [u8; 32],
-    pub even_y: bool,
-}
-
+/// A wallet of the fixture, by the tags its seed derives: the generator listed them with Howl's own
+/// key derivation, so a test finds notes the way a wallet does and derives nothing itself.
 pub struct FixtureWallet {
     pub label: String,
-    pub sk_root: [u8; 32],
-    pub sk_view: [u8; 32],
-    pub self_keys: Vec<FixtureKey>,
-    pub incoming_keys: Vec<FixtureKey>,
+    /// Ephemeral keys of its own notes: its deposit lane to the scan gap, and its spends' outputs.
+    pub self_tags: Vec<[u8; 32]>,
+    /// The static tags of its receiving addresses, to the scan gap.
+    pub incoming_tags: Vec<[u8; 32]>,
     pub owned_leaves: Vec<u32>,
+}
+
+impl FixtureWallet {
+    /// Every tag the wallet scans for.
+    pub fn candidate_tags(&self) -> Vec<[u8; 32]> {
+        [self.self_tags.as_slice(), self.incoming_tags.as_slice()].concat()
+    }
 }
 
 pub struct Fixture {
@@ -117,17 +120,15 @@ pub struct Fixture {
     pub logs: Vec<RawLog>,
     pub leaves: Vec<ExpectedLeaf>,
     pub wallets: Vec<FixtureWallet>,
+    /// The tags of a seed that owns no note of the chain.
+    pub stranger_tags: Vec<[u8; 32]>,
 }
 
-fn keys(list: &serde_json::Value) -> Vec<FixtureKey> {
+fn tags(list: &serde_json::Value) -> Vec<[u8; 32]> {
     list.as_array()
-        .expect("keys")
+        .expect("tags")
         .iter()
-        .map(|key| FixtureKey {
-            index: key["index"].as_u64().expect("index"),
-            x: word(key["x"].as_str().expect("x")),
-            even_y: key["even_y"].as_bool().expect("even_y"),
-        })
+        .map(|tag| word(tag.as_str().expect("tag")))
         .collect()
 }
 
@@ -179,10 +180,8 @@ impl Fixture {
             .iter()
             .map(|wallet| FixtureWallet {
                 label: wallet["label"].as_str().expect("label").to_owned(),
-                sk_root: word(wallet["sk_root"].as_str().expect("sk_root")),
-                sk_view: word(wallet["sk_view"].as_str().expect("sk_view")),
-                self_keys: keys(&wallet["self_keys"]),
-                incoming_keys: keys(&wallet["incoming_keys"]),
+                self_tags: tags(&wallet["self_tags"]),
+                incoming_tags: tags(&wallet["incoming_tags"]),
                 owned_leaves: wallet["owned_leaves"]
                     .as_array()
                     .expect("owned")
@@ -206,6 +205,7 @@ impl Fixture {
             logs,
             leaves,
             wallets,
+            stranger_tags: tags(&doc["stranger_tags"]),
         }
     }
 

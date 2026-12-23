@@ -1,4 +1,7 @@
-8060363e0b0f061b0d12be6834d11149805bd920a5519f7422250a6c6adb151b  recorded-history.test.ts
-be07ab1d80dee50e05d57f429af476c85bbeab083414ecba63dc911c2e9eeeb8  ../vectors/chain.json
-86111ce22ee3371f8692fbd129388b30c17225f1bb6a009684aa716efb6b2397  ../vectors/live-run.json
-2586ac217a6fbb7b05e2ee747b2ba014437b3405c23c165eaf48e73c8f108770  ../vectors/recorded-history.json
+67b17300c2b9c5502852f067dccca2c78eb284fabb19a24a113417e23a21161e  chain.test.ts
+825caa16702ee1d4832afac76a4a6909602719eb8e4aca85111ad508b6e9718a  in-wallets.sh
+7d3892c3e1d635a637e5e33d8f71567e046cd6bbcf94e84d2d31769efe5fff63  live-run.sh
+83f0aeba2fd9dce040e561074e8a5ab5c7cf4b254f924f963469a5f8ae058609  recorded-history.test.ts
+73ee4d7073a20d71df5fbc80163f990419aa692bc87a699e766bc7fa3f7d8545  ../vectors/chain.json
+a9d61c9fc1568abb36691365d49b29a6c54aec07a921195d7b66ad543c5dd486  ../vectors/live-run.json
+2e49c900acfd25dabd87b2b73a4a98e6381fbb9f4a631d6aa1cf1d31ea76a166  ../vectors/recorded-history.json

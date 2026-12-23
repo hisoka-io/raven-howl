@@ -1,8 +1,9 @@
-//! Cross-language parity against Barretenberg, which is what Howl's generator wraps.
+//! Cross-language parity against Howl's own hash and the instance it is built from.
 //!
-//! The vectors in `tests/vectors/` were produced by Aztec's own exported functions, using the
-//! generators in `tests/generators/`. The sponge corpus agrees with the value Howl publishes as
-//! its test vector, so it pins the function Howl ships against, not one with the same name.
+//! The vectors in `tests/vectors/` were produced by Howl's wallet (`permutation.json`,
+//! `sponge.json`) and by the Python model behind its circuit tests (`circuits.json`), using the
+//! generators in `tests/generators/`. Two literals pin what a regenerated corpus could not: the
+//! known answer of the reference instance and the hash Howl's wallet vectors hold.
 //!
 //! Two levels: the permutation vectors localise a failure to the constants or the linear
 //! layers; the sponge vectors localise it to the padding, the capacity seed or the rate
@@ -10,9 +11,8 @@
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
-use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
-use howl_poseidon2::{hash, hash_be_bytes, permutation, Poseidon2Error, STATE_WIDTH};
+use howl_poseidon2::{hash, hash_be_bytes, permutation, Fr, Poseidon2Error, STATE_WIDTH};
 
 fn fr_from_dec(s: &str) -> Fr {
     let mut acc = Fr::from(0u64);
@@ -44,10 +44,10 @@ fn vectors(name: &str) -> serde_json::Value {
 }
 
 #[test]
-fn the_permutation_matches_barretenberg_on_every_vector() {
+fn the_permutation_matches_howls_wallet_on_every_vector() {
     let doc = vectors("permutation.json");
     let cases = doc["vectors"].as_array().expect("vectors array");
-    assert!(cases.len() >= 53, "corpus shrank: {} vectors", cases.len());
+    assert!(cases.len() >= 54, "corpus shrank: {} vectors", cases.len());
     for (n, case) in cases.iter().enumerate() {
         let input: Vec<Fr> = case["input"]
             .as_array()
@@ -70,10 +70,10 @@ fn the_permutation_matches_barretenberg_on_every_vector() {
 }
 
 #[test]
-fn the_sponge_matches_barretenberg_on_every_vector() {
+fn the_sponge_matches_howls_wallet_on_every_vector() {
     let doc = vectors("sponge.json");
     let cases = doc["vectors"].as_array().expect("vectors array");
-    assert!(cases.len() >= 75, "corpus shrank: {} vectors", cases.len());
+    assert!(cases.len() >= 76, "corpus shrank: {} vectors", cases.len());
     for case in cases {
         let inputs: Vec<Fr> = case["inputs"]
             .as_array()
@@ -90,16 +90,87 @@ fn the_sponge_matches_barretenberg_on_every_vector() {
     }
 }
 
-/// The value Howl commits as `KNOWN_HASH_2_1_2` and calls "the published test vector".
+fn fr_from_hex(text: &str) -> Fr {
+    let bytes = hex_bytes(text.strip_prefix("0x").expect("0x-prefixed word"));
+    let value = Fr::from_be_bytes_mod_order(&bytes);
+    assert_eq!(fr_to_hex(value), text, "vector word is not canonical");
+    value
+}
+
+/// The vectors Howl's circuits are tested against come from a Python model, a third
+/// implementation beside the wallet and this crate.
+#[test]
+fn the_permutation_and_the_sponge_match_the_vectors_of_howls_circuits() {
+    let doc = vectors("circuits.json");
+    let perms = doc["permutation"].as_array().expect("permutation array");
+    let sponges = doc["sponge"].as_array().expect("sponge array");
+    assert!(perms.len() >= 5, "corpus shrank: {} states", perms.len());
+    assert!(
+        sponges.len() >= 19,
+        "corpus shrank: {} inputs",
+        sponges.len()
+    );
+    for (n, case) in perms.iter().enumerate() {
+        let words = |key: &str| -> Vec<Fr> {
+            case[key]
+                .as_array()
+                .expect("word array")
+                .iter()
+                .map(|v| fr_from_hex(v.as_str().expect("hex string")))
+                .collect()
+        };
+        let mut state = [Fr::from(0u64); STATE_WIDTH];
+        state.copy_from_slice(&words("input"));
+        assert_eq!(permutation(state).to_vec(), words("output"), "state {n}");
+    }
+    let mut lengths = std::collections::BTreeSet::new();
+    for (n, case) in sponges.iter().enumerate() {
+        let inputs: Vec<Fr> = case["inputs"]
+            .as_array()
+            .expect("inputs array")
+            .iter()
+            .map(|v| fr_from_hex(v.as_str().expect("hex string")))
+            .collect();
+        lengths.insert(inputs.len());
+        assert_eq!(
+            fr_to_hex(hash(&inputs)),
+            case["output"].as_str().expect("hex string"),
+            "input {n}"
+        );
+    }
+    assert!(
+        (0..=7).all(|n| lengths.contains(&n)),
+        "the corpus lost a length across two rate boundaries: {lengths:?}"
+    );
+}
+
+/// The known answer HorizenLabs/poseidon2 tests `POSEIDON2_BLS_4_PARAMS` with: the permutation
+/// of `[0, 1, 2, 3]` (`plain_implementations/src/poseidon2/poseidon2.rs`, `kats`).
 ///
-/// Pinned as a literal rather than read from the corpus: if the corpus were ever regenerated
+/// Pinned as a literal rather than read from a corpus: if the corpora were ever regenerated
 /// against the wrong function, every vector would move together and every other test here
 /// would still pass. This one cannot move.
 #[test]
-fn hash_of_one_and_two_matches_the_value_howl_publishes() {
+fn the_permutation_matches_the_known_answer_of_the_reference_instance() {
+    let state = [0u64, 1, 2, 3].map(Fr::from);
+    assert_eq!(
+        permutation(state).map(fr_to_hex),
+        [
+            "0x28ff6c4edf9768c08ae26290487e93449cc8bc155fc2fad92a344adceb3ada6d",
+            "0x0e56f2b6fad25075aa93560185b70e2b180ed7e269159c507c288b6747a0db2d",
+            "0x6d8196f28da6006bb89b3df94600acdc03d0ba7c2b0f3f4409a54c1db6bf30d0",
+            "0x07cfb49540ee456cce38b8a7d1a930a57ffc6660737f6589ef184c5e15334e36",
+        ]
+    );
+}
+
+/// The untagged hash of `[1, 2]` in the base vectors of Howl's wallet, which an independent model
+/// computed. A literal for the same reason as the known answer above.
+#[test]
+fn hash_of_one_and_two_matches_the_value_howls_wallet_vectors_hold() {
     assert_eq!(
         fr_to_hex(hash(&[Fr::from(1u64), Fr::from(2u64)])),
-        "0x038682aa1cb5ae4e0a3f13da432a95c77c5c111f6f030faf9cad641ce1ed7383"
+        "0x36f15456730b29e21716878440f9c9abaacd6e52930aac437d214b060b3956aa"
     );
 }
 
@@ -196,7 +267,7 @@ fn byte_input_is_refused_rather_than_reinterpreted() {
     );
     // The modulus itself is the smallest non-canonical encoding; reducing it silently would
     // make two distinct wire values hash alike.
-    let modulus_be = hex_bytes("30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001");
+    let modulus_be = hex_bytes("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
     assert_eq!(
         hash_be_bytes(&modulus_be),
         Err(Poseidon2Error::NotCanonical { index: 0 })

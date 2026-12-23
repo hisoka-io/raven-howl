@@ -1,13 +1,13 @@
-// Test-only translation of reference.py; the committed Barretenberg corpora remain the oracle.
+// Test-only translation of reference.py; the committed corpora from Howl's wallet remain the oracle.
 import { readFileSync } from "node:fs";
 
-const P = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
+const P = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
 const TWO64 = 1n << 64n;
 const constants = JSON.parse(
-  readFileSync(new URL("./yul-constants.json", import.meta.url), "utf8"),
+  readFileSync(new URL("./wallet-constants.json", import.meta.url), "utf8"),
 );
 const roundConstants = constants.round_constants_in_order.map(BigInt);
-const diagonal = constants.repeated.map(BigInt);
+const diagonal = constants.internal_diagonal.map(BigInt);
 
 const reduce = (value) => value % P;
 const sbox = (value) => {
@@ -64,8 +64,8 @@ export class Fr {
     this.value = reduce(BigInt(value));
   }
 
-  toBuffer() {
-    return Buffer.from(this.value.toString(16).padStart(64, "0"), "hex");
+  toString() {
+    return `0x${this.value.toString(16).padStart(64, "0")}`;
   }
 }
 

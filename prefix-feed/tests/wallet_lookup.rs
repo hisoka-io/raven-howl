@@ -1,18 +1,16 @@
-//! A wallet finds its notes in the published index using nothing but its view key.
+//! A wallet finds its notes in the published index using nothing but the tags its seed derives.
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
 #[path = "../../indexer/tests/support/mod.rs"]
 mod support;
-#[path = "../../indexer/tests/support/wallet.rs"]
-mod wallet;
 
 use howl_indexer::Indexer;
 use howl_prefix_feed::{
     segment, tag_prefix, FeedError, Match, PrefixIndex, Segment, GENESIS_PREFIX, PREFIX_BYTES,
     RESUME_ALIGN_ROWS, SEGMENT_ROWS,
 };
-use support::{Fixture, FixtureKey, FixtureWallet, Rng};
+use support::{Fixture, FixtureWallet, Rng};
 
 /// The index a server publishes for the fixture chain.
 fn published(fixture: &Fixture) -> Vec<u8> {
@@ -38,11 +36,7 @@ fn walk(feed: &[u8]) -> PrefixIndex {
 }
 
 fn candidates(wallet: &FixtureWallet) -> Vec<[u8; 32]> {
-    wallet::candidate_tags(
-        &wallet.sk_view,
-        wallet.self_keys.len() as u64,
-        wallet.incoming_keys.len() as u64,
-    )
+    wallet.candidate_tags()
 }
 
 fn synthetic(rows: u64, seed: u64) -> Vec<u8> {
@@ -53,25 +47,36 @@ fn synthetic(rows: u64, seed: u64) -> Vec<u8> {
 }
 
 #[test]
-fn the_test_wallet_derives_the_keys_howl_derives() {
+fn the_fixture_lists_a_window_of_tags_for_every_wallet() {
     let fixture = Fixture::load();
-    for expected in &fixture.wallets {
-        assert_eq!(wallet::view_key(&expected.sk_root), expected.sk_view);
-        let check = |keys: &[FixtureKey], derive: fn(&[u8; 32], u64) -> wallet::Key| {
-            assert!(keys.len() > 20, "{}: a window of keys", expected.label);
-            for key in keys {
-                let derived = derive(&expected.sk_view, key.index);
-                assert_eq!(derived.x, key.x, "{} key {}", expected.label, key.index);
-                assert_eq!(
-                    derived.even_y, key.even_y,
-                    "{} key {}",
-                    expected.label, key.index
-                );
-            }
-        };
-        check(&expected.self_keys, wallet::self_key);
-        check(&expected.incoming_keys, wallet::incoming_key);
+    let mut all: Vec<[u8; 32]> = fixture.stranger_tags.clone();
+    assert!(all.len() > 40, "the stranger scans a window of tags");
+    for wallet in &fixture.wallets {
+        for (family, tags) in [
+            ("self", &wallet.self_tags),
+            ("incoming", &wallet.incoming_tags),
+        ] {
+            assert!(
+                tags.len() > 20,
+                "{} {family}: a window of tags",
+                wallet.label
+            );
+        }
+        // An own note sits under one of the wallet's ephemerals, a payment under an address tag.
+        for &leaf in &wallet.owned_leaves {
+            let expected = &fixture.leaves[leaf as usize];
+            let tag = expected.tag.expect("a note has a tag");
+            // Byte 1 of a row is its kind, 0 for a note its owner minted.
+            let own = expected.cell.as_ref().expect("a note has a row")[1] == 0;
+            assert_eq!(wallet.self_tags.contains(&tag), own, "leaf {leaf}");
+            assert_eq!(wallet.incoming_tags.contains(&tag), !own, "leaf {leaf}");
+        }
+        all.extend(wallet.candidate_tags());
     }
+    let listed = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), listed, "two wallets list one tag");
 }
 
 #[test]
@@ -126,10 +131,7 @@ fn a_wallet_finds_every_note_it_owns_and_nothing_else() {
     );
 
     // A wallet with other keys finds nothing: the lookup can fail.
-    let stranger = wallet::view_key(&[7u8; 32]);
-    assert!(index
-        .matches(&wallet::candidate_tags(&stranger, 60, 30), 0)
-        .is_empty());
+    assert!(index.matches(&fixture.stranger_tags, 0).is_empty());
 }
 
 #[test]
@@ -192,16 +194,16 @@ fn the_published_rows_are_the_rows_the_fixture_expects() {
 fn the_prefix_is_the_low_order_end_of_the_tag() {
     let fixture = Fixture::load();
     let tags: Vec<[u8; 32]> = fixture.leaves.iter().filter_map(|leaf| leaf.tag).collect();
-    // The leading byte of a BN254 scalar stops at 0x30, which is why it is not published.
-    assert!(tags.iter().all(|tag| tag[0] <= 0x30));
+    // The leading byte of a scalar stops at 0x73, which is why it is not published.
+    assert!(tags.iter().all(|tag| tag[0] <= 0x73));
     for tag in &tags {
         assert_eq!(tag_prefix(tag), tag[26..]);
     }
     let mut prefixes: Vec<_> = fixture
         .wallets
         .iter()
-        .flat_map(|w| w.self_keys.iter().chain(&w.incoming_keys))
-        .map(|key| tag_prefix(&key.x))
+        .flat_map(|w| w.self_tags.iter().chain(&w.incoming_tags))
+        .map(tag_prefix)
         .collect();
     let derived = prefixes.len();
     prefixes.sort_unstable();

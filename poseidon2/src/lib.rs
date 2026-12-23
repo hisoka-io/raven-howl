@@ -1,18 +1,22 @@
-//! Poseidon2 over the BN254 scalar field, byte-identical to Aztec's `poseidon2Hash`.
+//! Poseidon2 over the BLS12-381 scalar field, byte-identical to the hash of Howl's wallet, circuits
+//! and pool.
 //!
-//! This is the hash Howl's discovery layer commits to. Howl calls `poseidon2Hash` from
-//! `@aztec/foundation/crypto`, so the parameterisation matched here is Aztec's. It is not
-//! Poseidon-BN254 (as implemented by `light-poseidon`), which is a different hash.
+//! This is the hash Howl's tree and discovery layer commit to: Poseidon2 (eprint 2023/323) with
+//! t = 4, d = 5, 8 full and 56 partial rounds, as a rate-3 sponge whose capacity lane starts at
+//! `len * 2^64`. It is not Poseidon, and not the Poseidon2 instance of another field.
 //!
-//! The constants and both linear layers are transcribed from a cited Solidity implementation
-//! and pinned against Barretenberg's own permutation by the vectors in `tests/`, because the
-//! canonical constants live in a WASM blob and a compiler intrinsic, not in readable source.
+//! The constants are the instance `POSEIDON2_BLS_4_PARAMS` of HorizenLabs/poseidon2, read from
+//! Howl's wallet source by `tests/generators/extract-constants.mjs`. The vectors in `tests/` pin the
+//! permutation against that instance's own known answer, against Howl's wallet and against the
+//! vectors of Howl's circuits.
 
 #![deny(missing_docs)]
 
 mod constants;
 
-use ark_bn254::Fr;
+/// The field every Howl word lives in: the BLS12-381 scalar field. Its one home in these crates.
+pub use ark_bls12_381::Fr;
+
 use ark_ff::{AdditiveGroup, BigInteger, PrimeField};
 use std::sync::OnceLock;
 
@@ -34,8 +38,8 @@ pub enum Poseidon2Error {
         /// Length that was supplied.
         len: usize,
     },
-    /// A 32-byte chunk was not a canonical BN254 scalar.
-    #[error("element {index} is not below the BN254 scalar modulus")]
+    /// A 32-byte chunk was not a canonical scalar.
+    #[error("element {index} is not below the scalar modulus")]
     NotCanonical {
         /// Position of the offending element.
         index: usize,
@@ -118,8 +122,7 @@ fn external_layer(s: &mut [Fr; STATE_WIDTH]) {
 ///
 /// # Examples
 /// ```
-/// use howl_poseidon2::{permutation, STATE_WIDTH};
-/// use ark_bn254::Fr;
+/// use howl_poseidon2::{permutation, Fr, STATE_WIDTH};
 /// let out = permutation([Fr::from(0u64); STATE_WIDTH]);
 /// assert_ne!(out[0], Fr::from(0u64));
 /// ```
@@ -167,8 +170,7 @@ fn full_round(s: &mut [Fr; STATE_WIDTH], rc: &[Fr], k: &mut usize) {
 ///
 /// # Examples
 /// ```
-/// use howl_poseidon2::hash;
-/// use ark_bn254::Fr;
+/// use howl_poseidon2::{hash, Fr};
 /// let digest = hash(&[Fr::from(1u64), Fr::from(2u64)]);
 /// assert_ne!(digest, hash(&[Fr::from(2u64), Fr::from(1u64)]));
 /// ```
@@ -238,9 +240,10 @@ pub fn hash_be_bytes(bytes: &[u8]) -> Result<[u8; 32], Poseidon2Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{constant, constants};
-    use ark_bn254::Fr;
+    use super::{constant, constants, Fr};
     use ark_ff::PrimeField;
+
+    const MODULUS_HEX: &str = "0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001";
 
     /// A constant that loses its leading zeros still permutes, but to the wrong output if
     /// it is ever decoded left-aligned, so every entry is pinned at full width.
@@ -267,14 +270,11 @@ mod tests {
 
     #[test]
     #[allow(clippy::expect_used, clippy::indexing_slicing)]
-    fn constant_schedule_matches_committed_yul_source() {
+    fn constant_schedule_matches_the_committed_wallet_source() {
         let source: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/generators/yul-constants.json"))
-                .expect("committed Yul constant source parses");
-        assert_eq!(
-            source["modulus"].as_str(),
-            Some("0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001")
-        );
+            serde_json::from_str(include_str!("../tests/generators/wallet-constants.json"))
+                .expect("committed constant source parses");
+        assert_eq!(source["modulus"].as_str(), Some(MODULUS_HEX));
 
         for (label, source_key, transcribed) in [
             (
@@ -284,7 +284,7 @@ mod tests {
             ),
             (
                 "diagonal",
-                "repeated",
+                "internal_diagonal",
                 constants::INTERNAL_DIAGONAL.as_slice(),
             ),
         ] {
@@ -343,11 +343,14 @@ mod tests {
     }
 
     #[test]
-    fn the_modulus_is_bn254() {
+    fn the_modulus_is_the_bls12_381_scalar_field() {
         // A wrong field would still permute; this pins which one.
-        assert_eq!(
-            Fr::MODULUS.to_string(),
-            "21888242871839275222246405745257275088548364400416034343698204186575808495617"
-        );
+        use ark_ff::BigInteger;
+        let modulus: String = Fr::MODULUS
+            .to_bytes_be()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(format!("0x{modulus}"), MODULUS_HEX);
     }
 }

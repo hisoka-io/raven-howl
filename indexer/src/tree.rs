@@ -1,15 +1,15 @@
 //! The pool's append-only tree, kept as its frontier, so every root a log reports is checked.
 
-use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
+use howl_poseidon2::Fr;
 
 /// Depth of the pool's commitment tree.
 pub const TREE_DEPTH: usize = 32;
 
 /// `keccak256("hisoka.darkpool.genesis")` reduced into the scalar field.
 const GENESIS_DOMAIN: [u8; 32] = [
-    0x0e, 0x90, 0x00, 0x19, 0x98, 0x8d, 0xa1, 0x9e, 0x38, 0x20, 0xa6, 0x71, 0x41, 0xab, 0x82, 0xff,
-    0x80, 0xf4, 0x4f, 0x2f, 0x34, 0x83, 0x33, 0x60, 0xca, 0x78, 0x39, 0x45, 0x56, 0x8c, 0xc3, 0x5b,
+    0x6f, 0x58, 0x9c, 0xff, 0x5a, 0xf0, 0xe1, 0xf1, 0xa8, 0xc1, 0x31, 0xde, 0x44, 0xae, 0x33, 0xb9,
+    0xd1, 0x5c, 0x1f, 0xc0, 0x27, 0xf6, 0x14, 0x83, 0x52, 0x3c, 0x24, 0x6d, 0x36, 0x8c, 0xc3, 0x5d,
 ];
 
 /// Read a 32-byte big-endian scalar, refusing a value at or above the modulus.
@@ -144,7 +144,7 @@ impl Frontier {
 #[cfg(test)]
 mod tests {
     use super::{canonical, to_bytes, Frontier, GENESIS_DOMAIN, TREE_DEPTH};
-    use ark_bn254::Fr;
+    use howl_poseidon2::Fr;
 
     #[test]
     fn a_frontier_restores_only_from_parts_that_reproduce_its_root() {
@@ -167,13 +167,12 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::indexing_slicing)]
     fn a_scalar_at_the_modulus_is_refused() {
-        // The BN254 scalar modulus itself, which reduces to zero.
-        let modulus = [
-            0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81,
-            0x58, 0x5d, 0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93,
-            0xf0, 0x00, 0x00, 0x01,
-        ];
+        use ark_ff::{BigInteger, PrimeField};
+        // The scalar modulus itself, which reduces to zero.
+        let modulus: [u8; 32] = Fr::MODULUS.to_bytes_be().try_into().unwrap_or([0u8; 32]);
+        assert_eq!(modulus[..4], [0x73, 0xed, 0xa7, 0x53]);
         assert_eq!(canonical(&modulus), None);
         let mut below = modulus;
         below[31] = 0;

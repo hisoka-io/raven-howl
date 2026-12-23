@@ -7,13 +7,13 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Poseidon2 over BN254, byte-identical to Aztec's poseidon2Hash. Distinct from Poseidon-BN254."
+description = "Poseidon2 over the BLS12-381 scalar field (t = 4), byte-identical to the hash of Howl's wallet, circuits and pool."
 
 [lints]
 workspace = true
 
 [dependencies]
-ark-bn254 = { workspace = true }
+ark-bls12-381 = { workspace = true }
 ark-ff = { workspace = true }
 thiserror = { workspace = true }
 

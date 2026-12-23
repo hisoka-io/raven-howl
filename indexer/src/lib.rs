@@ -70,7 +70,7 @@ pub enum IndexError {
     },
     /// A field element at or above the scalar modulus. The pool's verifier refuses those,
     /// so one in a log means the log did not come from the pool this build knows.
-    #[error("log {block}:{log_index}: {event}.{field} is not a canonical BN254 scalar")]
+    #[error("log {block}:{log_index}: {event}.{field} is not a canonical scalar")]
     NonCanonicalField {
         /// Block of the log.
         block: u64,

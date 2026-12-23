@@ -1,19 +1,20 @@
-"""Poseidon2-BN254 reference, transcribed from the Yul and checked against Barretenberg.
+"""Poseidon2 over the BLS12-381 scalar field, t = 4: a reference in plain integers.
 
-Structure read from Howl's LibPoseidon2Yul.sol, which cites
-github.com/zemse/poseidon2-evm (MIT). Constants extracted from that file by usage frequency:
-88 appear exactly once (round constants, in application order) and 4 appear 56 times each
-(the internal diagonal, one use per partial round).
+Structure: Poseidon2 (eprint 2023/323) as HorizenLabs/poseidon2 implements it
+(plain_implementations/src/poseidon2/poseidon2.rs, MIT OR Apache-2.0). Constants: the instance
+POSEIDON2_BLS_4_PARAMS, read from Howl's wallet source by extract-constants.mjs, 88 round
+constants in application order and the internal diagonal less one.
 """
 import json, pathlib
 
-P = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001
-C = json.load(open(pathlib.Path(__file__).parent / "yul-constants.json"))
+P = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001
+C = json.load(open(pathlib.Path(__file__).parent / "wallet-constants.json"))
 RC = [int(h, 16) for h in C["round_constants_in_order"]]
-DIAG = [int(h, 16) for h in C["repeated"]]
+DIAG = [int(h, 16) for h in C["internal_diagonal"]]
 R_F, R_P, T = 8, 56, 4
 assert len(RC) == R_F * T + R_P, len(RC)
 assert len(DIAG) == T
+assert int(C["modulus"], 16) == P
 
 def sbox(x): return pow(x, 5, P)
 

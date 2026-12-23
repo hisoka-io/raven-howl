@@ -1,10 +1,10 @@
-// Raw permutation vectors from Barretenberg. Deterministic and independent of the sponge, so a
+// Raw permutation vectors from Howl's wallet. Deterministic and independent of the sponge, so a
 // failure localises to the constants or the linear layers.
-import { loadAztecFoundation } from "./aztec-foundation.mjs";
-const { poseidon2Permutation, Fr } = await loadAztecFoundation();
+import { loadHowlWallets } from "./howl-wallets.mjs";
+const { poseidon2Permutation, Fr } = await loadHowlWallets();
 
-const P = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
-const hex = (fr) => "0x" + fr.toBuffer().toString("hex");
+const P = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
+const hex = (fr) => fr.toString();
 const perm = async (st) => (await poseidon2Permutation(st.map((x) => new Fr(x)))).map(hex);
 const TWO64 = 18446744073709551616n;
 
@@ -17,7 +17,7 @@ const states = [
 // the inputs the sponge will hand it at each boundary.
 for (let n = 0; n <= 8; n++) states.push([0n,0n,0n,BigInt(n)*TWO64]);
 // One lane at each power-of-two boundary of the limb representation.
-for (const s of [63,64,127,128,191,192,253]) states.push([1n<<BigInt(s),0n,0n,0n]);
+for (const s of [63,64,127,128,191,192,253,254]) states.push([1n<<BigInt(s),0n,0n,0n]);
 
 let st = 88172645463325252n;
 const next = () => { st ^= st << 13n; st &= (1n<<64n)-1n; st ^= st >> 7n; st ^= st << 17n; st &= (1n<<64n)-1n; return st; };
@@ -34,5 +34,5 @@ for (let i = 0; i < 8; i++) {
   cur = out.map((h) => BigInt(h));
 }
 console.log(JSON.stringify({
-  source: "@aztec/foundation@2.1.11 -> @aztec/bb.js BarretenbergSync.poseidon2Permutation",
+  source: "Howl packages/wallets/src/crypto/Poseidon.ts poseidon2Permutation",
   note: "state is [s0,s1,s2,s3]; rate=3, capacity index 3", vectors }, null, 2));
