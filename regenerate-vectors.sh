@@ -11,7 +11,7 @@ usage="usage: regenerate-vectors.sh <darkpool checkout> [<rpc url> <pool> <keyst
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 darkpool=$(cd -- "${1:?$usage}" && pwd)
 wallets="$darkpool/packages/wallets"
-tsx="$wallets/node_modules/.bin/tsx"
+tsx="$darkpool/packages/evm-contracts/node_modules/.bin/tsx"
 [[ -x "$tsx" ]] || { printf '%s is missing: install the checkout first\n' "$tsx" >&2; exit 1; }
 
 hash="$here/poseidon2/tests/generators"

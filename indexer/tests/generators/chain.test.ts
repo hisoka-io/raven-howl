@@ -29,7 +29,6 @@ const COMPLIANCE_SECRET = 0xc0ffeen;
 const OTHER_CONTRACT = getAddress("0x00000000000000000000000000000000000000d0");
 const TOKEN = getAddress(`0x${(ASSET & ((1n << 160n) - 1n)).toString(16).padStart(40, "0")}`);
 const ADMIN = getAddress("0x00000000000000000000000000000000000000a0");
-const KEY_VERIFIER = getAddress("0x00000000000000000000000000000000000000c0");
 const SUBMITTER = getAddress("0x00000000000000000000000000000000000000e0");
 const RECIPIENT = getAddress("0x00000000000000000000000000000000000000f0");
 const DEFAULT_ADMIN_ROLE = hex(0n);
@@ -164,7 +163,6 @@ it("writes the vector", async () => {
       const kind = kinds[at];
       if (kind === "g") {
         push(TEST_POOL, POOL_PASSIVE_EVENTS.encodeEventLog("RoleGranted", [DEFAULT_ADMIN_ROLE, ADMIN, ADMIN]));
-        push(TEST_POOL, POOL_PASSIVE_EVENTS.encodeEventLog("ComplianceKeyVerifierSet", [KEY_VERIFIER]));
         for (const k of pool.history().complianceKeys)
           push(TEST_POOL, POOL_EVENTS.encodeEventLog("ComplianceKeyRotated", [k.version - 1n, k.version, k.key.x, k.key.y]));
         saved(TEST_POOL, genesis.toBigInt(), 1n);
@@ -210,7 +208,7 @@ it("writes the vector", async () => {
     const counters = BigInt(own.length) + SCAN_GAP.depositCounter;
     const self = new Set<bigint>();
     for (let counter = 0n; counter < counters; counter++)
-      self.add((await fixedBase(await depositEphemeral(w.fvk, CHAIN, LANE, counter))).x);
+      self.add((await fixedBase(await depositEphemeral(w.fvk, CHAIN, TEST_POOL, LANE, counter))).x);
     const spends = [...new Set([...w.notes.values()].flatMap((n) => (n.spentIn === null ? [] : [n.spentIn])))].sort((a, b) => a - b);
     for (const at of spends) {
       const tx = await transactionSecrets(w.fvk, pool.actions[at].nullifiers[0]);

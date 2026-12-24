@@ -26,7 +26,7 @@ export const loadHowlWallets = async () => {
       import(pathToFileURL(fieldsPath).href),
     ]);
   } catch (error) {
-    throw new Error(`${ENV_NAME} sources did not load; run this script with that package's tsx`, {
+    throw new Error(`${ENV_NAME} sources did not load; run this script with that checkout's tsx`, {
       cause: error,
     });
   }
